@@ -21,10 +21,10 @@ const I = {
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 13h9l1-13"/><path d="M10 11v6M14 11v6"/></svg>',
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
   drive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="6" width="17" height="12" rx="2.5"/><path d="M6.5 15h4"/><circle cx="17" cy="15" r=".9" fill="currentColor"/></svg>',
-  wrench: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6.5a4 4 0 0 0 5 5l-8 8a2.1 2.1 0 0 1-3-3l8-8Z"/><path d="m13.6 7.4-2.2-2.2"/></svg>',
+  diagnostic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4.5" width="14" height="17" rx="2.5"/><path d="M9 4.5V3.8A1.8 1.8 0 0 1 10.8 2h2.4A1.8 1.8 0 0 1 15 3.8v.7M7.5 13h2.2l1.5-2.7 2.2 5.4 1.5-2.7h1.6"/></svg>',
   rocket: '<svg viewBox="0 0 48 48" fill="none"><defs><linearGradient id="rkGrad" x1="14" y1="6" x2="36" y2="40" gradientUnits="userSpaceOnUse"><stop stop-color="#f0e8ff"/><stop offset=".5" stop-color="#a78bfa"/><stop offset="1" stop-color="#6a4af6"/></linearGradient></defs><path d="M24 4c7.2 4.4 11 11.2 11 19.6 0 5.3-2.1 9.9-5.2 13.2L24 42l-5.8-5.2C15.1 33.5 13 28.9 13 23.6 13 15.2 16.8 8.4 24 4Z" fill="url(#rkGrad)" stroke="#fff" stroke-opacity=".55" stroke-width="1.2"/><circle cx="24" cy="20.5" r="4.4" fill="#191037" stroke="#e9ddff" stroke-width="1.7"/><path d="M18.8 33.6 13 39.5l1.4-8.1M29.2 33.6 35 39.5l-1.4-8.1" fill="#7c5cff" stroke="#e9ddff" stroke-opacity=".7" stroke-width="1"/><path d="M24 42.5c-2.4 0-4.3-1.6-4.3-3.6h8.6c0 2-1.9 3.6-4.3 3.6Z" fill="#ffcf8a"/></svg>',
 };
-const SEC_ICON = { telemetry: I.pulse, ads: I.megaphone, privacy: I.eye, network: I.globe, memory: I.drive, apps: I.box, optimize: I.bolt, home: I.home, rollback: I.undo, diag: I.wrench };
+const SEC_ICON = { telemetry: I.pulse, ads: I.megaphone, privacy: I.eye, network: I.globe, memory: I.drive, apps: I.box, optimize: I.bolt, home: I.home, rollback: I.undo, diag: I.diagnostic };
 
 const S = {
   admin: false,
@@ -104,10 +104,9 @@ const STATE_LABEL = { on: 'включено', off: 'уже выключено', 
 const STAGE_SHORT = { telemetry: 'Телеметрия', ads: 'Реклама', privacy: 'Приватность', network: 'Сеть', memory: 'Память и диск', apps: 'Программы', optimize: 'Оптимизация' };
 const OPT_SEC = 'optimize';
 const MEM_SEC = 'memory';
-const isOpt = (it) => it.section === OPT_SEC;
 const isTune = (it) => it.section === OPT_SEC || it.section === MEM_SEC;
 const mainItems = () => S.items.filter((i) => i.section !== OPT_SEC && i.section !== MEM_SEC);
-const optItems = () => S.items.filter(isOpt);
+const optItems = () => S.items.filter(isTune);
 const stateLabel = (it, state) => (it && isTune(it)
   ? (state === 'on' ? 'можно улучшить' : (state === 'off' ? 'уже оптимизировано' : STATE_LABEL[state] || state))
   : (STATE_LABEL[state] || state));
@@ -154,7 +153,7 @@ function renderSidebar() {
   html += `<button class="nav-item ${S.view.name === 'home' ? 'active' : ''}" data-nav="home"><span class="ico">${I.home}</span>Главная</button>`;
   html += `<button class="nav-item nav-junk ${S.view.name === 'junk' ? 'active' : ''}" data-nav="junk"><span class="ico">${I.trash}</span>Чистка мусора${J.total > 0 ? `<span class="cnt warn">${esc(fmtSizeShort(J.total))}</span>` : ''}</button>`;
   html += `<button class="nav-item ${S.view.name === 'ping' ? 'active' : ''}" data-nav="ping"><span class="ico">${I.pulse}</span>Проверка задержки</button>`;
-  html += `<button class="nav-item ${S.view.name === 'diag' ? 'active' : ''}" data-nav="diag"><span class="ico">${I.wrench}</span>Диагностика</button>`;
+  html += `<button class="nav-item ${S.view.name === 'diag' ? 'active' : ''}" data-nav="diag"><span class="ico">${I.diagnostic}</span>Диагностика</button>`;
   html += '<div class="nav-label">Разделы</div>';
   for (const sec of S.sections) {
     const k = counts(itemsOf(sec.id).map((i) => i.id));
@@ -1792,11 +1791,13 @@ async function onAction(act, el) {
     case 'mem-pf-set':
       memSetPagefile();
       break;
+    case 'mem-info-retry':
+      MEM.loaded = false;
+      MEM.error = '';
+      loadMemInfo();
+      break;
     case 'mem-pf-revert':
       memRevertPagefile();
-      break;
-    case 'mem-chkdsk':
-      runDiagTool('chkdsk');
       break;
     case 'diag-run':
       runDiagTool(el.dataset.tool);

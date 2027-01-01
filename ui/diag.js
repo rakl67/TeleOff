@@ -1,6 +1,6 @@
 'use strict';
 
-const MEM = { loaded: false, loading: false, scanned: false, scanning: false, busy: false, info: null, error: '' };
+const MEM = { loaded: false, loading: false, promise: null, scanned: false, scanning: false, busy: false, info: null, error: '' };
 const D = {
   running: '',
   tools: ['sfc', 'dism', 'chkdsk'],
@@ -25,9 +25,9 @@ const fmtMB = (mb) => {
   return Math.round(mb) + ' МБ';
 };
 
-function ensureMem() {
-  if (!MEM.loaded && !MEM.loading) loadMemInfo();
-  if (!MEM.scanned && !MEM.scanning) scanMemItems();
+async function ensureMem() {
+  if (!MEM.loaded) await loadMemInfo();
+  if (!MEM.scanned && !MEM.scanning) await scanMemItems();
 }
 
 async function scanMemItems() {
@@ -51,15 +51,22 @@ async function scanMemItems() {
 }
 
 async function loadMemInfo() {
-  if (MEM.loading) return;
+  if (MEM.loading) return MEM.promise;
   MEM.loading = true;
-  let res = null;
-  try { res = await window.teleoff.run({ action: 'mem-info' }); } catch (e) { res = { ok: false, error: String(e) }; }
-  const r = ((res && res.events) || []).find((e) => e.t === 'result');
-  MEM.loading = false;
-  if (res && res.ok && r && r.ok) { MEM.info = r; MEM.error = ''; MEM.loaded = true; }
-  else { MEM.error = (r && r.message) || (res && res.error) || 'Не удалось получить сведения'; MEM.loaded = true; }
-  if (S.view.name === 'section' && S.view.id === 'memory') updateMemUi();
+  MEM.promise = (async () => {
+    let res = null;
+    try { res = await window.teleoff.run({ action: 'mem-info' }); } catch (e) { res = { ok: false, error: String(e) }; }
+    const r = ((res && res.events) || []).find((e) => e.t === 'result');
+    MEM.loading = false;
+    if (res && res.ok && r && r.ok) { MEM.info = r; MEM.error = ''; MEM.loaded = true; }
+    else {
+      const kinds = ((res && res.events) || []).map((e) => e && e.t).filter(Boolean).join(', ');
+      MEM.error = (r && r.message) || (res && res.error) || (!res ? 'Хост не вернул ответ на запрос.' : (!res.ok ? 'Не удалось запустить проверку памяти и диска.' : `PowerShell не вернул результат${kinds ? ` (события: ${kinds})` : ' и не сообщил причину ошибки'}.`));
+      MEM.loaded = true;
+    }
+    if (S.view.name === 'section' && S.view.id === 'memory') updateMemUi();
+  })();
+  return MEM.promise;
 }
 
 function updateMemUi() {
@@ -71,13 +78,13 @@ function memPfText(info) {
   const i = info || {};
   const ram = Number(i.ramGB) || 0;
   const ramTxt = ram ? String(Math.max(1, Math.round(ram))) : '?';
-  const recTxt = fmtMB(i.recMB);
-  const already = !i.managed && !!i.staticMB && i.staticMB === i.recMB;
+  const already = !!i.managed;
   let curTxt;
-  if (!i.curMB) curTxt = 'файла подкачки сейчас нет';
-  else if (i.managed) curTxt = `${fmtMB(i.curMB)}, Windows управляет размером сама`;
-  else curTxt = `выделено ${fmtMB(i.curMB)}${i.staticMB ? ', задано ' + fmtMB(i.staticMB) : ''}`;
-  return { ramTxt, recTxt, already, curTxt };
+  if (i.managed && i.pagefilePending) curTxt = `Windows управляет размером · после перезагрузки размер будет меняться сам${i.curMB ? `, сейчас ${fmtMB(i.curMB)}` : ''}`;
+  else if (i.managed) curTxt = `Windows управляет размером${i.curMB ? ` · сейчас ${fmtMB(i.curMB)}` : ''}`;
+  else if (!i.curMB && !i.staticMB) curTxt = 'файла подкачки сейчас нет';
+  else curTxt = `размер задан вручную${i.staticMB ? ` — ${fmtMB(i.staticMB)}` : ''}${i.curMB ? ` · активно ${fmtMB(i.curMB)}` : ''}`;
+  return { ramTxt, already, curTxt, pending: !!i.pagefilePending };
 }
 
 function memoryPanelInner() {
@@ -85,29 +92,25 @@ function memoryPanelInner() {
     return '<div class="mem-card glass glass--lite mem-loading"><span class="spinner"></span><span>Смотрю память и диск…</span></div>';
   }
   if (MEM.error || !MEM.info) {
-    return `<div class="mem-card glass glass--lite mem-loading">${esc(MEM.error || 'Не удалось получить сведения')}</div>`;
+    return `<div class="mem-card glass glass--lite mem-loading"><span>${esc(MEM.error || 'Не удалось получить сведения')}</span><button class="btn btn-ghost btn-sm" data-act="mem-info-retry" ${MEM.loading ? 'disabled' : ''}>${MEM.loading ? '<span class="spinner"></span>Проверяю…' : `${I.restart}Повторить`}</button></div>`;
   }
   const i = MEM.info;
   const t = memPfText(i);
   const hasBak = (S.backups || []).some((b) => b.id === 'pagefile');
   const busy = MEM.busy || S.running;
   const advice = t.already
-    ? `Стоит оптимальный размер — <b>${esc(t.recTxt)}</b> (${i.recMB} МБ). Больше не нужно: 60 ГБ и больше только зря займут диск.`
-    : `Совет: поставьте <b>${esc(t.recTxt)}</b> (${i.recMB} МБ). Этого хватит играм и программам с запасом. Больше не нужно — 60 ГБ только зря займут диск.`;
+    ? 'Windows сам управляет размером файла подкачки: он растёт и уменьшается под нагрузку. Для игр и обычных задач это оптимально.'
+    : 'Windows умеет сам подбирать размер файла подкачки под нагрузку и требования игр. Включите авторазмер — не нужно угадывать фиксированное значение.';
   const pfBtn = t.already
-    ? `<button class="btn btn-primary btn-sm" disabled>${I.check}Уже стоит ${esc(t.recTxt)}</button>`
-    : `<button class="btn btn-primary btn-sm" data-act="mem-pf-set" ${busy ? 'disabled' : ''}>${MEM.busy ? '<span class="spinner"></span>Ставлю…' : `${I.bolt}Поставить ${esc(t.recTxt)}`}</button>`;
+    ? `<button class="btn btn-primary btn-sm" disabled>${I.check}Авторазмер включён</button>`
+    : `<button class="btn btn-primary btn-sm" data-act="mem-pf-set" ${busy ? 'disabled' : ''}>${MEM.busy ? '<span class="spinner"></span>Включаю…' : `${I.bolt}Включить авторазмер Windows`}</button>`;
   const revertBtn = hasBak
     ? `<button class="btn btn-ghost btn-sm" data-act="mem-pf-revert" ${busy ? 'disabled' : ''}>${I.undo}Вернуть как было</button>`
     : '';
-  const disk = i.diskTotal
-    ? `Свободно ${esc(fmtSize(i.diskFree))} из ${esc(fmtSize(i.diskTotal))}`
-    : 'Диск C:';
-  const chkBusy = D.running === 'chkdsk';
   return `<div class="mem-card glass glass--lite">
       <div class="mem-top">
         <span class="mem-ico">${I.drive}</span>
-        <div class="mem-t"><b>Файл подкачки</b><span>Запас памяти на диске C:. Он нужен играм и тяжёлым программам, чтобы не тормозить.</span></div>
+        <div class="mem-t"><b>Файл подкачки</b><span>Запас виртуальной памяти на диске C: для игр и тяжёлых программ.</span></div>
         ${t.already ? '<span class="tag changed">уже оптимально</span>' : ''}
       </div>
       <div class="mem-advice">
@@ -116,19 +119,6 @@ function memoryPanelInner() {
         <div class="mem-cur">Сейчас: ${esc(t.curTxt)}</div>
       </div>
       <div class="mem-actions">${pfBtn}${revertBtn}<span class="mem-reboot">Заработает после перезагрузки</span></div>
-    </div>
-    <div class="mem-card glass glass--lite">
-      <div class="mem-top">
-        <span class="mem-ico">${I.search}</span>
-        <div class="mem-t"><b>Проверка диска C:</b><span>Онлайн-проверка файловой системы без перезагрузки (chkdsk /scan). Ошибки не исправляет — только показывает.</span></div>
-      </div>
-      <div class="mem-advice">
-        <div class="mem-cur">${esc(disk)}</div>
-        <div class="diag-status" data-diag-status="chkdsk">${diagStatusHtml('chkdsk')}</div>
-      </div>
-      <div class="mem-actions">
-        <button class="btn btn-ghost btn-sm" data-act="mem-chkdsk" ${(D.running || S.running) ? 'disabled' : ''}>${chkBusy ? '<span class="spinner"></span>Проверяю…' : `${I.search}Проверить диск`}</button>
-      </div>
     </div>`;
 }
 
@@ -143,16 +133,16 @@ async function memSetPagefile() {
   const i = MEM.info;
   if (!i) { toast('Сведения о памяти ещё загружаются'); return; }
   const t = memPfText(i);
-  if (t.already) { toast('Уже стоит оптимальный размер'); return; }
+  if (t.already) { toast('Windows уже управляет размером файла подкачки'); return; }
   const ok = await new Promise((resolve) => {
     openModal(`<div class="dialog glass">
       <div class="dialog-ico">${I.drive}</div>
-      <h2>Поставить файл подкачки ${esc(t.recTxt)}?</h2>
-      <p>У вас <b>${esc(t.ramTxt)} ГБ ОЗУ</b>. TeleOff пропишет фиксированный файл подкачки <b>${esc(t.recTxt)}</b> (${i.recMB} МБ) на диске C:. Этого хватит играм и программам с запасом; больше не нужно — 60 ГБ только зря займут диск.</p>
-      <p>Сейчас: ${esc(t.curTxt)}. Изменение заработает после перезагрузки Windows. Прежний размер сохранится — его можно вернуть кнопкой «Вернуть как было».</p>
+      <h2>Включить авторазмер файла подкачки?</h2>
+      <p>У вас <b>${esc(t.ramTxt)} ГБ ОЗУ</b>. Windows будет подбирать размер файла подкачки по нагрузке и системным требованиям, вместо постоянного фиксированного значения.</p>
+      <p>Сейчас: ${esc(t.curTxt)}. Новый режим включится после перезагрузки. Предыдущую настройку можно вернуть кнопкой «Вернуть как было».</p>
       <div class="dialog-actions">
         <button class="btn btn-ghost" data-c="cancel">Отмена</button>
-        <button class="btn btn-primary" data-c="ok">${I.bolt}Поставить ${esc(t.recTxt)}</button>
+        <button class="btn btn-primary" data-c="ok">${I.bolt}Включить авторазмер</button>
       </div>
     </div>`, (act) => { resolve(act === 'ok'); return true; }, { strict: true });
   });
@@ -198,13 +188,9 @@ function diagStatusHtml(tool) {
   const st = D.state[tool];
   if (!st || st.status === 'idle') return '';
   if (st.status === 'running') {
-    if (tool === 'chkdsk') {
-      const pct = Math.max(0, Math.min(100, Number(st.pct) || 0));
-      const stage = st.stage || 'Проверка диска C:';
-      return `<div class="diag-run-line"><span class="spinner"></span><span class="diag-stage">${esc(stage)}</span><b class="diag-pct">${pct}%</b></div><div class="diag-bar"><i style="width:${pct}%"></i></div>`;
-    }
-    const last = st.lines.length ? st.lines[st.lines.length - 1] : 'Выполняется…';
-    return `<div class="diag-run-line"><span class="spinner"></span><span>${esc(last)}</span></div>`;
+    const pct = Math.max(0, Math.min(100, Number(st.pct) || 0));
+    const stage = st.stage || (DIAG_TOOLS[tool] ? DIAG_TOOLS[tool].title : 'Выполняется…');
+    return `<div class="diag-run-line"><span class="spinner"></span><span class="diag-stage">${esc(stage)}</span><b class="diag-pct">${pct}%</b></div><div class="diag-bar"><i style="width:${pct}%"></i></div>`;
   }
   const cls = st.ok ? 'ok' : 'err';
   const lines = st.lines && st.lines.length
@@ -228,12 +214,6 @@ function paintDiag() {
       ? '<span class="spinner"></span>Проверяю…'
       : `${I.bolt}${esc(DIAG_TOOLS[tool].btn)}`;
   });
-  document.querySelectorAll('[data-act="mem-chkdsk"]').forEach((b) => {
-    b.disabled = !!(D.running || S.running);
-    b.innerHTML = D.running === 'chkdsk'
-      ? '<span class="spinner"></span>Проверяю…'
-      : `${I.search}Проверить диск`;
-  });
 }
 
 async function runDiagTool(tool) {
@@ -241,20 +221,17 @@ async function runDiagTool(tool) {
   if (!DIAG_TOOLS[tool]) return;
   if (!(await requireAdmin())) return;
   const st = D.state[tool];
-  st.status = 'running'; st.ok = null; st.msg = ''; st.lines = []; st.stage = ''; st.pct = 0;
+  st.status = 'running'; st.ok = null; st.msg = ''; st.lines = []; st.stage = DIAG_TOOLS[tool].title; st.pct = 0;
   D.running = tool;
   paintDiag();
-  if (S.view.name === 'section' && S.view.id === 'memory') updateMemUi();
   engineHandler = (ev) => {
     if (ev.t === 'step' && ev.text) {
       st.lines.push(ev.text);
       paintDiag();
-      if (S.view.name === 'section' && S.view.id === 'memory') updateMemUi();
     } else if (ev.t === 'diag-progress' && ev.tool === tool) {
       if (ev.stage) st.stage = ev.stage;
       if (typeof ev.pct === 'number') st.pct = ev.pct;
       paintDiag();
-      if (S.view.name === 'section' && S.view.id === 'memory') updateMemUi();
     }
   };
   let res = null;
@@ -270,7 +247,6 @@ async function runDiagTool(tool) {
   }
   pushLog(`${DIAG_TOOLS[tool].title}: ${st.msg}`, st.ok ? 'ok' : 'warn');
   paintDiag();
-  if (S.view.name === 'section' && S.view.id === 'memory') updateMemUi();
   if (S.view.name === 'diag') renderDiag(false);
 }
 
@@ -297,7 +273,7 @@ function renderDiag(anim) {
     <div class="page-head">
       <div>
         <div class="page-title">Диагностика</div>
-        <div class="page-sub">Проверка системных файлов, образа Windows и диска. Занимает несколько минут и требует прав администратора. Сеть и DNS проверяются во вкладке «Проверка задержки».</div>
+        <div class="page-sub">Проверка системных файлов, образа Windows и диска C:. Во время проверки показываются стадия и прогресс. Требуются права администратора.</div>
       </div>
       <div class="page-actions">
         <button class="btn btn-ghost btn-sm" data-nav="ping">${I.pulse}Проверка задержки</button>

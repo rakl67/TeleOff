@@ -860,10 +860,86 @@ function Get-RamGB {
     try { return [Math]::Round([double](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB, 1) } catch { return 0 }
 }
 
-function Get-RecPageMB([double]$ramGB) {
-    if ($ramGB -le 4) { return 8192 }
-    if ($ramGB -le 8) { return 12288 }
-    return 16384
+function Detect-TextEncoding([byte[]]$bytes) {
+    $len = $bytes.Length
+    if ($len -ge 4) {
+        $hit = 0; $tot = 0
+        $lim = [Math]::Min($len - 1, 400)
+        for ($i = 1; $i -lt $lim; $i += 2) {
+            $tot++
+            $h = $bytes[$i]
+            if ($h -eq 0 -or $h -eq 4) { $hit++ }
+        }
+        if ($tot -gt 0 -and $hit -ge ($tot * 0.3)) { return [Text.Encoding]::Unicode }
+    }
+    $best = [Text.Encoding]::GetEncoding(1251)
+    $bestScore = -999999
+    foreach ($encName in @('utf-8', 'cp866', 'windows-1251')) {
+        try {
+            $enc = [Text.Encoding]::GetEncoding($encName)
+            $s = $enc.GetString($bytes)
+            $score = 0
+            foreach ($ch in $s.ToCharArray()) {
+                $c = [int]$ch
+                if ($c -eq 32 -or $c -eq 9 -or $c -eq 13 -or $c -eq 10) { $score += 1 }
+                elseif ($c -ge 0x0410 -and $c -le 0x044F) { $score += 3; if ('оеаинтсрвлкмдпуяыьгзбчйхжшюцщэфъё'.IndexOf($ch) -ge 0) { $score += 2 } }
+                elseif ($c -ge 33 -and $c -le 126) { $score += 1 }
+                elseif ($c -eq 0xFFFD) { $score -= 6 }
+                else { $score -= 3 }
+            }
+            if ($score -gt $bestScore) { $bestScore = $score; $best = $enc }
+        } catch { }
+    }
+    return $best
+}
+
+function Invoke-NativeStream([string]$exe, [string]$argLine, [scriptblock]$onLine) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $psi.Arguments = $argLine
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo = $psi
+    [void]$p.Start()
+    $se = $p.StandardError.ReadToEndAsync()
+    $all = New-Object System.Text.StringBuilder
+    $pending = ''
+    $dec = $null
+    try {
+        $st = $p.StandardOutput.BaseStream
+        $buf = New-Object byte[] 4096
+        while (($n = $st.Read($buf, 0, $buf.Length)) -gt 0) {
+            $chunk = New-Object byte[] $n
+            [Array]::Copy($buf, $chunk, $n)
+            if ($null -eq $dec) { $dec = (Detect-TextEncoding $chunk).GetDecoder() }
+            $chars = New-Object char[] ($n + 4)
+            $got = $dec.GetChars($chunk, 0, $n, $chars, 0, $false)
+            if ($got -le 0) { continue }
+            $pending += [string]::new($chars, 0, $got)
+            $parts = [Regex]::Split($pending, "[\r\n]")
+            for ($i = 0; $i -lt $parts.Length - 1; $i++) {
+                $ln = $parts[$i].Trim()
+                if ($ln.Length -eq 0) { continue }
+                [void]$all.AppendLine($ln)
+                if ($null -ne $onLine) { try { & $onLine $ln } catch { } }
+            }
+            $pending = $parts[$parts.Length - 1]
+        }
+    } catch { }
+    if ($pending.Trim().Length -gt 0) {
+        [void]$all.AppendLine($pending.Trim())
+        if ($null -ne $onLine) { try { & $onLine $pending.Trim() } catch { } }
+    }
+    if (-not $p.WaitForExit(1800000)) { try { $p.Kill() } catch { } }
+    $errTxt = ''
+    try { $errTxt = [string]$se.Result } catch { }
+    $code = -1
+    try { $code = $p.ExitCode } catch { }
+    $p.Dispose()
+    return @{ code = $code; out = $all.ToString() + "`n" + $errTxt }
 }
 
 function Get-Native([string]$exe, [string]$argLine) {
@@ -886,23 +962,8 @@ function Get-Native([string]$exe, [string]$argLine) {
     } catch { }
     if (-not $p.WaitForExit(1800000)) { try { $p.Kill() } catch { } }
     $bytes = $raw.ToArray()
-    $txt = ''
-    $bestScore = -1
-    foreach ($encName in @('utf-8', 'cp866', 'windows-1251')) {
-        try {
-            $s = [Text.Encoding]::GetEncoding($encName).GetString($bytes)
-            $score = 0
-            foreach ($ch in $s.ToCharArray()) {
-                $c = [int]$ch
-                if ($c -eq 32 -or $c -eq 9 -or $c -eq 13 -or $c -eq 10) { $score += 1 }
-                elseif ($c -ge 0x0410 -and $c -le 0x044F) { $score += 3; if ('оеаинтсрвлкмдпуяыьгзбчйхжшюцщэфъё'.IndexOf($ch) -ge 0) { $score += 2 } }
-                elseif ($c -ge 33 -and $c -le 126) { $score += 1 }
-                elseif ($c -eq 0xFFFD) { $score -= 6 }
-                else { $score -= 3 }
-            }
-            if ($score -gt $bestScore) { $bestScore = $score; $txt = $s }
-        } catch { }
-    }
+    $enc = Detect-TextEncoding $bytes
+    $txt = $enc.GetString($bytes)
     try { $et = [string]$se.Result; if ($et.Trim().Length -gt 0) { $txt += "`n" + $et } } catch { }
     $code = -1
     try { $code = $p.ExitCode } catch { }
@@ -1634,6 +1695,10 @@ function Do-Revert {
                     $changed++
                 }
                 elseif ($e.type -eq 'pagefile') {
+                    $autoProp = $e.PSObject.Properties['automaticManaged']
+                    $auto = if ($null -ne $autoProp) { [bool]$e.automaticManaged } else { @($e.value | Where-Object { [string]$_ -match '\s0\s+0\s*$' }).Count -gt 0 }
+                    $system = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+                    $null = Set-CimInstance -InputObject $system -Property @{ AutomaticManagedPagefile = $auto } -ErrorAction Stop
                     if ([bool]$e.existed -and $null -ne $e.value) {
                         $arr = @($e.value | ForEach-Object { [string]$_ })
                         Set-PagingFiles $arr
@@ -1671,15 +1736,15 @@ function Do-Revert {
 
 function Do-MemInfo {
     $ram = Get-RamGB
-    $rec = Get-RecPageMB $ram
     $curMB = 0
     try { foreach ($p in @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue)) { $curMB += [int]$p.AllocatedBaseSize } } catch { }
     $paging = Get-PagingFiles
     $managed = $false
-    $staticMB = 0
-    foreach ($ln in @($paging.lines)) {
-        if ([string]$ln -match '\s0\s+0\s*$') { $managed = $true }
+    try { $managed = [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).AutomaticManagedPagefile } catch { }
+    if (-not $managed) {
+        foreach ($ln in @($paging.lines)) { if ([string]$ln -match '\s0\s+0\s*$') { $managed = $true; break } }
     }
+    $staticMB = 0
     if (-not $managed) {
         foreach ($ln in @($paging.lines)) {
             if ([string]$ln -match '\s(\d+)\s+(\d+)\s*$') { $staticMB += [int]$Matches[2] }
@@ -1687,41 +1752,41 @@ function Do-MemInfo {
     }
     $diskTotal = [long]0; $diskFree = [long]0
     try { $d = New-Object System.IO.DriveInfo 'C'; if ($d.IsReady) { $diskTotal = $d.TotalSize; $diskFree = $d.TotalFreeSpace } } catch { }
-    Emit @{ t = 'result'; ok = $true; ramGB = $ram; recMB = $rec; curMB = $curMB; managed = $managed; staticMB = $staticMB; lines = @($paging.lines); trim = (Get-TrimState); diskTotal = $diskTotal; diskFree = $diskFree; admin = (Test-Admin) }
+    $pagefilePending = $false
+    try {
+        $bf = Backup-File 'pagefile'
+        if (Test-Path -LiteralPath $bf) {
+            $bak = Get-Content -LiteralPath $bf -Raw -Encoding UTF8 | ConvertFrom-Json
+            $boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+            if ($bak.appliedAt -and $boot) { $pagefilePending = ([datetime]$bak.appliedAt -gt [datetime]$boot) }
+        }
+    } catch { }
+    Emit @{ t = 'result'; ok = $true; ramGB = $ram; curMB = $curMB; managed = $managed; staticMB = $staticMB; pagefilePending = $pagefilePending; lines = @($paging.lines); trim = (Get-TrimState); diskTotal = $diskTotal; diskFree = $diskFree; admin = (Test-Admin) }
 }
 
 function Do-PagefileSet {
     if (-not (Test-Admin)) { Emit @{ t = 'result'; ok = $false; code = 'noadmin'; message = 'Нужны права администратора' }; return }
-    $ram = Get-RamGB
-    $rec = Get-RecPageMB $ram
+    $system = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+    if ([bool]$system.AutomaticManagedPagefile) {
+        Emit @{ t = 'result'; ok = $true; changed = $false; managed = $true; message = 'Windows уже автоматически управляет размером файла подкачки.' }
+        return
+    }
     $cur = Get-PagingFiles
     $lines = @($cur.lines)
-    $gb = [Math]::Round($rec / 1024)
-    if ($lines.Count -eq 1 -and ([string]$lines[0]).Trim() -match ('^[A-Za-z]:\\pagefile\.sys\s+' + $rec + '\s+' + $rec + '$')) {
-        Emit @{ t = 'result'; ok = $true; changed = $false; recMB = $rec; message = "Файл подкачки уже $gb ГБ — это оптимально" }
-        return
-    }
-    $curMB = 0
-    try { foreach ($p in @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue)) { $curMB += [int]$p.AllocatedBaseSize } } catch { }
-    $need = [long]([Math]::Max(0, $rec - $curMB)) * 1MB
-    $free = [long]0
-    try { $d = New-Object System.IO.DriveInfo 'C'; if ($d.IsReady) { $free = $d.TotalFreeSpace } } catch { }
-    if ($free -gt 0 -and $need -gt 0 -and $free -lt ($need + 512MB)) {
-        Emit @{ t = 'result'; ok = $false; code = 'nospace'; message = "На диске C: мало места для файла подкачки $gb ГБ. Освободите место и попробуйте снова." }
-        return
-    }
     $bakFile = Backup-File 'pagefile'
     $bak = $null
     if (Test-Path -LiteralPath $bakFile) { try { $bak = Get-Content -LiteralPath $bakFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $bak = $null } }
     if ($null -eq $bak) { $bak = [pscustomobject]@{ id = 'pagefile'; title = 'Файл подкачки'; appliedAt = (Get-Date).ToString('o'); entries = @() } }
     if (-not (Has-Entry $bak 'pagefile')) {
-        Add-Entry $bak @{ key = 'pagefile'; type = 'pagefile'; existed = [bool]$cur.existed; value = @($lines) }
+        Add-Entry $bak @{ key = 'pagefile'; type = 'pagefile'; existed = [bool]$cur.existed; value = @($lines); automaticManaged = [bool]$system.AutomaticManagedPagefile }
     }
     $bak.appliedAt = (Get-Date).ToString('o')
-    Emit @{ t = 'step'; ok = $true; text = "Ставлю файл подкачки $gb ГБ ($rec МБ)" }
-    Set-PagingFiles @("C:\pagefile.sys $rec $rec")
+    Emit @{ t = 'step'; ok = $true; text = 'Передаю Windows управление размером файла подкачки' }
+    $null = Set-CimInstance -InputObject $system -Property @{ AutomaticManagedPagefile = $true } -ErrorAction Stop
+    $verify = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+    if (-not [bool]$verify.AutomaticManagedPagefile) { throw 'Windows не подтвердила автоматическое управление файлом подкачки.' }
     Save-Backup $bak
-    Emit @{ t = 'result'; ok = $true; changed = $true; recMB = $rec; message = "Файл подкачки изменён на $gb ГБ. Изменение заработает после перезагрузки." }
+    Emit @{ t = 'result'; ok = $true; changed = $true; managed = $true; rebootRequired = $true; message = 'Включено автоматическое управление размером файла подкачки Windows. Новый режим включится после перезагрузки.' }
 }
 
 function Invoke-ChkdskScan {
@@ -1793,7 +1858,18 @@ function Do-Diag {
     if (-not (Test-Admin)) { Emit @{ t = 'result'; ok = $false; code = 'noadmin'; message = 'Нужны права администратора' }; return }
     if ($tool -eq 'sfc') {
         Emit @{ t = 'step'; ok = $true; text = 'Запускаю проверку системных файлов (sfc /scannow). Это может занять 5–15 минут…' }
-        $r = Get-Native 'sfc.exe' '/scannow'
+        Emit @{ t = 'diag-progress'; tool = 'sfc'; stage = 'Проверка системных файлов'; pct = 0 }
+        $state = @{ last = -1 }
+        $r = Invoke-NativeStream 'sfc.exe' '/scannow' {
+            param($ln)
+            if ($ln -match '(?:Проверка|Verification)\D{0,32}(\d{1,3})\s*%') {
+                $p = [Math]::Min(100, [int]$Matches[1])
+                if ($p -gt $state.last) {
+                    $state.last = $p
+                    Emit @{ t = 'diag-progress'; tool = 'sfc'; stage = 'Проверка системных файлов'; pct = $p }
+                }
+            }
+        }
         $t = [string]$r.out
         $clean = ($t -match '(не обнаружила нарушений|did not find any integrity violations)')
         $fixed = ($t -match '(успешно исправлены|successfully repaired)')
@@ -1807,7 +1883,19 @@ function Do-Diag {
     }
     if ($tool -eq 'dism') {
         Emit @{ t = 'step'; ok = $true; text = 'Запускаю проверку и восстановление образа Windows (DISM). Это может занять 5–20 минут…' }
-        $r = Get-Native 'dism.exe' '/English /Online /Cleanup-Image /RestoreHealth'
+        Emit @{ t = 'diag-progress'; tool = 'dism'; stage = 'Восстановление образа Windows'; pct = 0 }
+        $state = @{ last = -1 }
+        $r = Invoke-NativeStream 'dism.exe' '/English /Online /Cleanup-Image /RestoreHealth' {
+            param($ln)
+            if ($ln -match '(?:\[=*\s*)?(\d+(?:[.,]\d+)?)\s*%') {
+                $p = [int][Math]::Floor([double]($Matches[1].Replace(',', '.')))
+                $p = [Math]::Min(100, [Math]::Max(0, $p))
+                if ($p -gt $state.last) {
+                    $state.last = $p
+                    Emit @{ t = 'diag-progress'; tool = 'dism'; stage = 'Восстановление образа Windows'; pct = $p }
+                }
+            }
+        }
         $t = [string]$r.out
         $ok = ($r.code -eq 0 -or $r.code -eq 3010)
         if ($ok) { $msg = 'Образ Windows проверен и восстановлен: повреждений нет или они исправлены.' }
