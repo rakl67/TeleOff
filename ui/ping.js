@@ -1,6 +1,5 @@
 'use strict';
 
-/* ───────────────────────── проверка задержки ───────────────────────── */
 const PG = { status: 'idle', data: null, error: '', seq: 0, auto: false, applyingId: '', autoBusy: false };
 try { PG.auto = localStorage.getItem('teleoff_ping_auto') === '1'; } catch (e) { }
 
@@ -18,7 +17,6 @@ const PO_NAMES = { gateway: 'Роутер', cloudflare: 'Cloudflare', google: 'G
 const PO_ORDER = ['gateway', 'cloudflare', 'google', 'quad9', 'yandex'];
 const RD_COLOR = { 'q-great': '#8be0c0', 'q-good': '#c7b5ff', 'q-mid': '#ffcf8a', 'q-bad': '#ff86a3' };
 
-// Какие адреса ставить для каждого DNS-сервера.
 const DNS_PROVIDERS = {
   cloudflare: { name: 'Cloudflare', servers: ['1.1.1.1', '1.0.0.1'] },
   google: { name: 'Google', servers: ['8.8.8.8', '8.8.4.4'] },
@@ -26,7 +24,6 @@ const DNS_PROVIDERS = {
   yandex: { name: 'Яндекс DNS', servers: ['77.88.8.8', '77.88.8.1'] },
 };
 
-// Что сейчас стоит в системе: узнаём по первым адресам из последней проверки.
 function dnsCurrent(data) {
   const cur = (data && data.current) || [];
   if (!cur.length) return { id: '', label: 'не определены', servers: [] };
@@ -107,8 +104,6 @@ function pingCard(t, isBest, curId) {
   </div>`;
 }
 
-// Радиус точки на радаре: ближе к центру — быстрее ответ.
-// 0–30 мс занимают основную часть шкалы, дальше — сжатые зоны «хорошо» и «средне».
 function rdRadius(t, running) {
   if (running) return t.id === 'gateway' ? 32 : 96;
   if (!t || typeof t.avg !== 'number') return 96;
@@ -150,7 +145,6 @@ function pingOrbit() {
     else if (has) { cls = pqOf(t.avg).cls; col = COL[cls]; }
     else if (t) { cls = 'q-bad'; col = COL['q-bad']; }
 
-    // изогнутая светящаяся нить от центра к узлу
     const dx = p.x - HUB.x, dy = p.y - HUB.y, d = Math.hypot(dx, dy) || 1;
     const ux = dx / d, uy = dy / d;
     const sx = HUB.x + ux * 32, sy = HUB.y + uy * 32;
@@ -164,7 +158,6 @@ function pingOrbit() {
     threads += `<path class="nd-thread" d="${path}" stroke="url(#tg-${id})"/>` +
       `<g class="nd-spark" opacity="${running ? '.95' : '.75'}"><circle r="5" fill="${col}" opacity=".3"/><circle r="2" fill="#fff"/><animateMotion dur="${dur}s" begin="-${(idx * 0.6).toFixed(2)}s" repeatCount="indefinite" path="${path}"/></g>`;
 
-    // узел: стеклянный кружок с дугой скорости и числом внутри
     const g = id === 'gateway';
     const arc = running || !has ? 0 : Math.max(6, Math.min(100, 100 - t.avg * 0.7));
     const valTxt = has ? fmtMs(t.avg) : (running ? '…' : '—');
@@ -305,7 +298,6 @@ function renderPing(anim) {
   ensureFlowLoop();
 }
 
-/* ───────────────────────── замена DNS ───────────────────────── */
 function confirmDns(provId) {
   const prov = DNS_PROVIDERS[provId];
   const t = ((PG.data && PG.data.targets) || []).find((x) => x.id === provId);
@@ -382,7 +374,6 @@ document.addEventListener('change', (e) => {
   if (PG.auto) maybeAutoDns();
 });
 
-/* ───────────────────────── живой поток (canvas) ───────────────────────── */
 const PF = { raf: 0, last: 0, t: 0, parts: null };
 
 function pfParts() {

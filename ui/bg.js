@@ -1,6 +1,3 @@
-// Фон приложения: глубокий чёрный, спокойная фиолетовая точечная сетка.
-// Кромка каждой стеклянной карточки (.glass) работает как линза: фон, проходящий под
-// краем, искривляется (шейдер WebGL), без размытия фона.
 (() => {
   const cv = document.getElementById('bg');
   const scene = document.createElement('canvas');
@@ -21,48 +18,43 @@
   const rain = [];
   const RAIN_COUNT = 120;
 
-  // ───── WebGL: линза ─────
   let gl = null;
   let g2d = null;
   let prog = null, buf = null, tex = null;
   let uClip, uTex, uSize, uMode, uRect, uLens, aUv;
-  // верхний слой-линза: тот же шейдер, но холст поверх интерфейса и только полосы у кромок
   let lensCv = null, lensGl = null, lensPipe = null;
 
   const VS = `
     attribute vec2 aUv;
-    uniform vec4 uClip;   // левый верхний угол в clip-space и размеры (x0, yTop, w, h)
+    uniform vec4 uClip;
     void main() {
       float cx = uClip.x + aUv.x * uClip.z;
       float cy = uClip.y - aUv.y * uClip.w;
       gl_Position = vec4(cx, cy, 0.0, 1.0);
     }`;
 
-  // mode 0 — просто сцена на весь экран; mode 1 — полоса-линза внутри скруглённой карточки
   const FS = `
     precision highp float;
     uniform sampler2D uTex;
-    uniform vec2 uSize;    // размер холста в пикселях устройства
+    uniform vec2 uSize;
     uniform int uMode;
-    uniform vec4 uRect;    // карточка: x, y, w, h (пиксели устройства, начало сверху)
-    uniform vec3 uLens;    // радиус скругления, ширина кромки, сила преломления
+    uniform vec4 uRect;
+    uniform vec3 uLens;
 
     float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 
     void main() {
       if (uMode == 0) {
-        // текстура сцены: v = 0 — верхняя строка, поэтому переворачиваем координату
         vec2 uv0 = vec2(gl_FragCoord.x, uSize.y - gl_FragCoord.y) / uSize;
         gl_FragColor = vec4(texture2D(uTex, uv0).rgb, 1.0);
         return;
       }
 
-      // координаты пикселя внутри карточки (начало — левый верхний угол карточки)
       vec2 p = vec2(gl_FragCoord.x - uRect.x, (uSize.y - gl_FragCoord.y) - uRect.y);
       vec2 halfS = uRect.zw * 0.5;
-      vec2 q = p - halfS;                         // от центра карточки
+      vec2 q = p - halfS;
       float r = min(uLens.x, min(halfS.x, halfS.y));
-      vec2 qq = abs(q) - (halfS - r);             // SDF скруглённого прямоугольника
+      vec2 qq = abs(q) - (halfS - r);
       float sd;
       vec2 g;
       if (qq.x > 0.0 && qq.y > 0.0) {
@@ -75,41 +67,33 @@
         g = vec2(0.0, sign(q.y));
         sd = qq.y - r;
       }
-      if (sd > 0.0) discard;                      // за пределами карточки
-      float d = -sd;                              // расстояние внутрь от кромки
+      if (sd > 0.0) discard;
+      float d = -sd;
       float B = uLens.y;
-      if (d >= B) discard;                        // внутренность рисует CSS-тонировка
+      if (d >= B) discard;
       if (dot(g, g) < 0.5) discard;
 
-      float t = 1.0 - d / B;                      // 1 у самой кромки, 0 у внутреннего края полосы
-      // реалистичное преломление: картинка снаружи затягивается на кромку с нелинейной силой
+      float t = 1.0 - d / B;
       float k = B * uLens.z * pow(t, 1.8);
-      vec2 tang = vec2(-g.y, g.x);                // касательная, повёрнутая на 90°
-      float side = dot(q, tang);                  // расстояние вдоль кромки от центра карточки
+      vec2 tang = vec2(-g.y, g.x);
+      float side = dot(q, tang);
       float halfLen = (abs(g.x) > 0.5) ? (uRect.w * 0.5) : (uRect.z * 0.5);
       float sn = clamp(side / max(1.0, halfLen), -1.0, 1.0);
-      // радиальное увеличение: содержимое у кромки растягивается к углам
       float mag = side * (0.32 * pow(t, 1.5));
-      // призматический сдвиг: линии уходят под углом даже в середине грани (завихрение вокруг карточки)
       float swirl = B * 0.75 * pow(t, 1.5);
-      // итоговый сдвиг выборки вдоль касательной
       float kt = mag + swirl;
       vec2 src = p + g * k - tang * kt;
 
-      // перевод в пиксели холста (начало сверху) и в координаты текстуры сцены
       vec2 lo = vec2(0.5) / uSize;
       vec2 uv = clamp((uRect.xy + src) / uSize, lo, 1.0 - lo);
-      // хроматическая абберация: красный и синий расходятся вдоль кромки
       float ca = (2.0 + 4.0 * t) * t;
       vec2 uvR = clamp((uRect.xy + src + tang * ca) / uSize, lo, 1.0 - lo);
       vec2 uvB = clamp((uRect.xy + src - tang * ca) / uSize, lo, 1.0 - lo);
       vec3 col = vec3(texture2D(uTex, uvR).r, texture2D(uTex, uv).g, texture2D(uTex, uvB).b);
 
-      // фиолетово-голубой ореол у самой кромки
       vec3 tint = mix(vec3(0.42, 0.62, 1.0), vec3(0.62, 0.40, 1.0), 0.5 + 0.5 * clamp(side / max(1.0, halfS.x), -1.0, 1.0));
       col += tint * pow(t, 2.2) * 0.17;
 
-      // тонкий блик по кромке: сверху и слева светлее
       float lit = 0.5 + 0.5 * (-g.y * 0.7 - g.x * 0.3);
       col += vec3(0.50, 0.42, 0.94) * pow(t, 2.4) * (0.05 + 0.10 * lit);
       gl_FragColor = vec4(col, 1.0);
@@ -150,7 +134,6 @@
 
       buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      // полоса из двух треугольников: (u,v) = (0,0) — левый верхний угол
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
 
       tex = gl.createTexture();
@@ -175,8 +158,6 @@
   } catch (e) { gl = null; }
   if (!gl) g2d = cv.getContext('2d');
 
-  // Верхний слой-линза (WebGL-холст поверх интерфейса). Если WebGL доступен,
-  // полосы у кромок рисуются поверх стекла — преломление видно в полную силу.
   function initLensLayer() {
     try {
       lensCv = document.createElement('canvas');
@@ -219,7 +200,6 @@
   }
   initLensLayer();
 
-  // ───── линза: список карточек ─────
   const radiusCache = new WeakMap();
   let lensRects = [];
   let lensDirty = true;
@@ -242,8 +222,6 @@
     lensDirty = false;
   }
 
-  // ───── сцена ─────
-  // фон почти чёрный: только два неярких фиолетовых пятна в углах
   const orbs = [
     { x: 0.16, y: 0.14, r: 0.34, c: [96, 66, 236], a: 0.28, sx: 0.00010, sy: 0.00016, px: 0.0, py: 1.3 },
     { x: 0.88, y: 0.84, r: 0.36, c: [108, 74, 248], a: 0.23, sx: 0.00008, sy: 0.00012, px: 2.1, py: 0.4 },
@@ -263,7 +241,6 @@
     lensDirty = true;
   }
 
-  // два слоя: дальние — короче, тоньше и медленнее, ближние — длиннее и быстрее
   function seedRain() {
     rain.length = 0;
     for (let i = 0; i < RAIN_COUNT; i++) {
@@ -279,8 +256,6 @@
     }
   }
 
-  // Спокойные волны: несколько тонких линий медленно плывут поперёк экрана.
-  // Под стеклом они изгибаются в линзе — так видно преломление.
   function seedWaves() {
     waves.length = 0;
     const N = 7;
@@ -300,8 +275,6 @@
     }
   }
 
-  // Живые ленты света: широкие мягкие полосы с яркой сердцевиной. Медленно плывут
-  // по экрану и пересекают карточки — в линзе их линии заметно изгибаются.
   function seedRibbons() {
     ribbons.length = 0;
     const N = 4;
@@ -322,7 +295,6 @@
     }
   }
 
-  // Мягкие «светлячки»: медленно поднимаются вверх и тихо мерцают, курсор не трогают.
   function seedMotes() {
     motes.length = 0;
     for (let i = 0; i < MOTES; i++) {
@@ -347,13 +319,10 @@
     sctx.fillStyle = '#040308';
     sctx.fillRect(0, 0, W, H);
 
-    // базовый почти чёрный фон
     sctx.fillStyle = '#05040a';
     sctx.fillRect(0, 0, W, H);
 
-    // вариант фона (выбирается через ?bg=N или localStorage 'teleoff-bg')
     if (BG_VARIANT === 2) {
-      // вариант 2: одно мягкое свечение в углу + очень лёгкий шум
       sctx.globalCompositeOperation = 'lighter';
       const gx = W * 0.85, gy = H * 0.15;
       const gg = sctx.createRadialGradient(gx, gy, 0, gx, gy, Math.max(W, H) * 0.55);
@@ -363,19 +332,16 @@
       sctx.fillStyle = gg;
       sctx.fillRect(0, 0, W, H);
       sctx.globalCompositeOperation = 'source-over';
-      // лёгкий шум
       sctx.fillStyle = 'rgba(255, 255, 255, 0.012)';
       for (let i = 0; i < 1800; i++) {
         sctx.fillRect(Math.random() * W, Math.random() * H, 1, 1);
       }
     } else if (BG_VARIANT === 3) {
-      // вариант 3: едва заметные горизонтальные волоски
       sctx.strokeStyle = 'rgba(150, 120, 255, 0.05)';
       sctx.lineWidth = 1;
       sctx.beginPath();
       for (let y = 0; y <= H; y += 3) { sctx.moveTo(0, y); sctx.lineTo(W, y); }
       sctx.stroke();
-      // очень слабое свечение по центру
       sctx.globalCompositeOperation = 'lighter';
       const cg = sctx.createRadialGradient(W * 0.5, H * 0.5, 0, W * 0.5, H * 0.5, Math.max(W, H) * 0.6);
       cg.addColorStop(0, 'rgba(110, 80, 230, 0.08)');
@@ -384,7 +350,6 @@
       sctx.fillRect(0, 0, W, H);
       sctx.globalCompositeOperation = 'source-over';
     } else {
-      // вариант 1 (по умолчанию): мягкие дышащие узлы без сетки
       sctx.globalCompositeOperation = 'lighter';
       for (let i = 0; i < 14; i++) {
         const nx = (i * 137.5) % W;
@@ -415,7 +380,6 @@
     gl.uniform1i(uTex, 0);
     gl.uniform2f(uSize, cw, ch);
 
-    // сцена целиком
     gl.disable(gl.BLEND);
     gl.uniform1i(uMode, 0);
     gl.uniform4f(uClip, -1, 1, 2, 2);
@@ -423,7 +387,6 @@
 
   }
 
-  // Верхний слой-линза: сцена заново загружается в текстуру, рисуются только полосы у кромок.
   function renderLens() {
     if (!lensGl || !lensPipe) return;
     const L = lensGl, p = lensPipe;
@@ -485,7 +448,6 @@
     const t = ts || 0;
     const dt = Math.min(0.05, lastT ? (t - lastT) / 1000 : 0.016);
     lastT = t;
-    // пока окно тащат, фон не перерисовываем — движение окна остаётся плавным
     if (document.documentElement.classList.contains('dragging')) { requestAnimationFrame(frame); return; }
 
     if (lensDirty || t - lastLens > 250) { updateLens(); lastLens = t; }

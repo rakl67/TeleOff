@@ -1,14 +1,13 @@
 'use strict';
 
-/* ───────────────────────── память и диск, диагностика, перезагрузка ───────────────────────── */
 const MEM = { loaded: false, loading: false, scanned: false, scanning: false, busy: false, info: null, error: '' };
 const D = {
   running: '',
   tools: ['sfc', 'dism', 'chkdsk'],
   state: {
-    sfc: { status: 'idle', lines: [], msg: '', ok: null },
-    dism: { status: 'idle', lines: [], msg: '', ok: null },
-    chkdsk: { status: 'idle', lines: [], msg: '', ok: null },
+    sfc: { status: 'idle', lines: [], msg: '', ok: null, stage: '', pct: 0 },
+    dism: { status: 'idle', lines: [], msg: '', ok: null, stage: '', pct: 0 },
+    chkdsk: { status: 'idle', lines: [], msg: '', ok: null, stage: '', pct: 0 },
   },
 };
 const DIAG_TOOLS = {
@@ -26,14 +25,11 @@ const fmtMB = (mb) => {
   return Math.round(mb) + ' МБ';
 };
 
-/* ───────────────────────── память и диск ───────────────────────── */
 function ensureMem() {
   if (!MEM.loaded && !MEM.loading) loadMemInfo();
   if (!MEM.scanned && !MEM.scanning) scanMemItems();
 }
 
-// Пункты раздела «Память и диск» проверяются сразу при открытии вкладки,
-// чтобы переключатели сразу показывали реальное состояние.
 async function scanMemItems() {
   if (MEM.scanning || S.running) return;
   const list = itemsOf(MEM_SEC);
@@ -46,7 +42,7 @@ async function scanMemItems() {
       S.status[ev.id] = { state: ev.state, checks: ev.checks, backedUp: ev.backedUp, verified: prev ? prev.verified : undefined };
     };
     await window.teleoff.run({ action: 'scan', ids: list.map((i) => i.id) });
-  } catch (e) { /* останутся прежние данные */ } finally {
+  } catch (e) {  } finally {
     MEM.scanning = false;
     MEM.scanned = true;
     engineHandler = () => {};
@@ -198,11 +194,15 @@ async function memRevertPagefile() {
   if (!(S.backups || []).some((b) => b.id === 'pagefile')) toast('Изменение файла подкачки заработает после перезагрузки');
 }
 
-/* ───────────────────────── диагностика ───────────────────────── */
 function diagStatusHtml(tool) {
   const st = D.state[tool];
   if (!st || st.status === 'idle') return '';
   if (st.status === 'running') {
+    if (tool === 'chkdsk') {
+      const pct = Math.max(0, Math.min(100, Number(st.pct) || 0));
+      const stage = st.stage || 'Проверка диска C:';
+      return `<div class="diag-run-line"><span class="spinner"></span><span class="diag-stage">${esc(stage)}</span><b class="diag-pct">${pct}%</b></div><div class="diag-bar"><i style="width:${pct}%"></i></div>`;
+    }
     const last = st.lines.length ? st.lines[st.lines.length - 1] : 'Выполняется…';
     return `<div class="diag-run-line"><span class="spinner"></span><span>${esc(last)}</span></div>`;
   }
@@ -241,13 +241,18 @@ async function runDiagTool(tool) {
   if (!DIAG_TOOLS[tool]) return;
   if (!(await requireAdmin())) return;
   const st = D.state[tool];
-  st.status = 'running'; st.ok = null; st.msg = ''; st.lines = [];
+  st.status = 'running'; st.ok = null; st.msg = ''; st.lines = []; st.stage = ''; st.pct = 0;
   D.running = tool;
   paintDiag();
   if (S.view.name === 'section' && S.view.id === 'memory') updateMemUi();
   engineHandler = (ev) => {
     if (ev.t === 'step' && ev.text) {
       st.lines.push(ev.text);
+      paintDiag();
+      if (S.view.name === 'section' && S.view.id === 'memory') updateMemUi();
+    } else if (ev.t === 'diag-progress' && ev.tool === tool) {
+      if (ev.stage) st.stage = ev.stage;
+      if (typeof ev.pct === 'number') st.pct = ev.pct;
       paintDiag();
       if (S.view.name === 'section' && S.view.id === 'memory') updateMemUi();
     }
@@ -304,7 +309,6 @@ function renderDiag(anim) {
   paintDiag();
 }
 
-/* ───────────────────────── перезагрузка ───────────────────────── */
 function rebootNow() {
   return window.teleoff.reboot().then((r) => {
     if (r && r.ok) toast('Перезагрузка через несколько секунд…');

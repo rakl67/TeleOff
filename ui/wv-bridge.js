@@ -1,5 +1,3 @@
-// Мост между страницей и оболочкой TeleOff (WebView2):
-// даёт window.teleoff и кнопки окна.
 (function () {
   var wv = window.chrome && window.chrome.webview;
   if (!wv) return;
@@ -66,8 +64,6 @@
   }
   if (document.body) addControls(); else document.addEventListener('DOMContentLoaded', addControls);
 
-  // Изменение размера окна: страница занимает всё окно, поэтому край ловим
-  // здесь (6 px от границы) и просим оболочку потянуть нужную сторону.
   var EDGE = 6;
   var CUR = { l: 'ew-resize', r: 'ew-resize', t: 'ns-resize', b: 'ns-resize', tl: 'nwse-resize', br: 'nwse-resize', tr: 'nesw-resize', bl: 'nesw-resize' };
   var curEdge = '';
@@ -103,9 +99,6 @@
     window.teleoff.win('resize-' + ed).then(function () { setEdge(''); });
   }, true);
 
-  // Перетаскивание окна за верхнюю полосу — только через оболочку, без нативной
-  // зоны перетаскивания: два механизма одновременно спорят и окно дёргается.
-  // Пока окно двигают, анимации фона и капель на паузе (класс dragging).
   document.addEventListener('mousedown', function (e) {
     if (e.button !== 0) return;
     if (e.target.closest('.wv-win') || e.target.closest('button') || e.target.closest('input')) return;

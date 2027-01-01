@@ -1,6 +1,3 @@
-// Линия прогресса с искрами для окна создания точки восстановления.
-// Одна тонкая линия, светящаяся «голова» плавно ходит по ней туда-сюда,
-// от головы отлетают мелкие искры и медленно гаснут. Частиц мало, всё лёгкое.
 (() => {
   const states = new WeakMap();
 
@@ -42,7 +39,6 @@
 
       let speed = 0;
       if (st.mode === 'run') {
-        // плавное движение туда-сюда (2,8 с на круг)
         const period = 2.8;
         const ph = ((now - st.t0) / 1000 % period) / period;
         const s = Math.sin(ph * Math.PI * 2);
@@ -50,7 +46,6 @@
         st.dir = s >= 0 ? 1 : -1;
         speed = Math.abs(s);
       } else {
-        // завершение: линия плавно добегает до конца, искры вспыхивают, холст гаснет
         const el = (now - st.endAt) / 1000;
         const k = Math.min(1, el / 0.28);
         st.p = st.pStart + (1 - st.pStart) * (1 - Math.pow(1 - k, 2));
@@ -64,7 +59,6 @@
 
       const hx = x0 + (x1 - x0) * st.p;
 
-      // искры от головы
       const rate = st.mode === 'run' ? 5 + 26 * speed : 30;
       st.acc += rate * dt;
       while (st.acc >= 1 && st.parts.length < 46) {
@@ -86,12 +80,10 @@
       ctx.clearRect(0, 0, w, h);
       ctx.lineCap = 'round';
 
-      // основа линии
       ctx.lineWidth = 3;
       ctx.strokeStyle = 'rgba(167,139,250,0.14)';
       ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
 
-      // пройденная часть
       if (st.p > 0.004) {
         const gr = ctx.createLinearGradient(x0, 0, hx, 0);
         gr.addColorStop(0, 'rgba(124,92,255,0.35)');
@@ -101,7 +93,6 @@
         ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(hx, y); ctx.stroke();
       }
 
-      // искры
       ctx.globalCompositeOperation = 'lighter';
       for (let i = st.parts.length - 1; i >= 0; i--) {
         const q = st.parts[i];
@@ -116,7 +107,6 @@
         ctx.beginPath(); ctx.arc(q.x, q.y, q.size * (0.6 + 0.4 * a), 0, 6.2832); ctx.fill();
       }
 
-      // голова: мягкое свечение и яркая точка
       const rg = ctx.createRadialGradient(hx, y, 0, hx, y, 15);
       rg.addColorStop(0, 'rgba(233,213,255,0.55)');
       rg.addColorStop(0.4, 'rgba(167,139,250,0.28)');

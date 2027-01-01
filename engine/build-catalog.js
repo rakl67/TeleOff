@@ -1,5 +1,4 @@
 'use strict';
-// Генерирует engine/catalog.json из catalog.js — его читает лёгкая оболочка на C#.
 const fs = require('fs');
 const path = require('path');
 const { SECTIONS, ITEMS } = require('./catalog.js');

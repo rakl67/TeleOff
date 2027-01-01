@@ -1,6 +1,5 @@
 'use strict';
 
-/* ───────────────────────── значки ───────────────────────── */
 const I = {
   home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/></svg>',
   pulse: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12h4l2.5-6 4 12 2.5-6h6"/></svg>',
@@ -27,7 +26,6 @@ const I = {
 };
 const SEC_ICON = { telemetry: I.pulse, ads: I.megaphone, privacy: I.eye, network: I.globe, memory: I.drive, apps: I.box, optimize: I.bolt, home: I.home, rollback: I.undo, diag: I.wrench };
 
-/* ───────────────────────── состояние ───────────────────────── */
 const S = {
   admin: false,
   sections: [],
@@ -78,7 +76,6 @@ const fmtSizeShort = (b) => { b = Number(b) || 0; if (b >= 1073741824) return (b
 let engineHandler = () => {};
 let lastTilt = null;
 
-/* ───────────────────────── запуск ───────────────────────── */
 window.addEventListener('DOMContentLoaded', init);
 
 async function init() {
@@ -98,13 +95,11 @@ async function init() {
   bindGlobalEvents();
   render();
   requestAnimationFrame(gaugeLoop);
-  // Если Windows вернула что-то из выключенного — тихо проверяем и показываем на главной.
   if (S.backups.length) {
     silentScan().then(() => { refreshReverted(); if (S.view.name === 'home') render(); }).catch(() => {});
   }
 }
 
-/* ───────────────────────── расчёты ───────────────────────── */
 const STATE_LABEL = { on: 'включено', off: 'уже выключено', absent: 'не найдено в системе' };
 const STAGE_SHORT = { telemetry: 'Телеметрия', ads: 'Реклама', privacy: 'Приватность', network: 'Сеть', memory: 'Память и диск', apps: 'Программы', optimize: 'Оптимизация' };
 const OPT_SEC = 'optimize';
@@ -132,12 +127,10 @@ const itemsOf = (secId) => S.items.filter((i) => i.section === secId);
 const onIds = (list) => list.filter((i) => (S.status[i.id] || {}).state === 'on').map((i) => i.id);
 const backedUpIds = (list) => list.filter((i) => (S.status[i.id] || {}).backedUp).map((i) => i.id);
 
-/* ───────────────────────── отрисовка ───────────────────────── */
 function render() {
   renderAdminPill();
   renderSidebar();
   const v = S.view;
-  // анимация появления — только при смене экрана, а не при каждом обновлении данных
   const key = v.name + ':' + (v.id || '');
   const anim = key !== S.animKey;
   S.animKey = key;
@@ -485,7 +478,6 @@ function renderRollback(anim) {
 
 I.window = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M3.5 9h17"/></svg>';
 
-/* ───────────────────────── чистка мусора ───────────────────────── */
 function junkHeroText() {
   if (J.status === 'scanning') return { cap: 'считаю мусор', eyebrow: 'Идёт поиск мусора' };
   if (J.status === 'cleaning') return { cap: 'уже очищено', eyebrow: 'Идёт очистка' };
@@ -881,11 +873,8 @@ function pushLog(text, kind = '') {
   if (S.view.name === 'home' && !S.silent) renderLog();
 }
 
-/* ───────────────────────── шкала ───────────────────────── */
 function gaugeLoop(now) {
   if (document.hidden || window.__teleoffPaused) { setTimeout(function(){ requestAnimationFrame(gaugeLoop); }, 500); return; }
-  // Шкала движется мягко и с ограничением скорости: даже если события пришли
-  // пачкой, стрелка не прыгает, а плавно доезжает (не быстрее 80 % в секунду).
   const dtSec = Math.min(0.05, Math.max(0.001, (now - (G.prev || now)) / 1000));
   G.prev = now;
   let d = (G.target - G.shown) * 0.085;
@@ -896,10 +885,8 @@ function gaugeLoop(now) {
 
   G.activity += ((G.running ? 1 : 0) - G.activity) * 0.04;
   const idle = 1 - G.activity;
-  // в покое стрелка мягко «дышит», пока идёт работа — покачивается сильнее
   const breathe = idle * (Math.sin(now * 0.00105) * 1.8 + Math.sin(now * 0.00063 + 1.4) * 0.9);
   const targetA = -90 + G.shown * 180 + breathe;
-  // «стрелка скорости»: мягкое покачивание вверх-вниз, без сильной дрожи
   const wob = G.activity * (Math.sin(now * 0.0062) * 2.6 + Math.sin(now * 0.0151) * 1.1);
   const pump = G.activity * Math.sin(now * 0.0052) * 2.2;
   G.angle += ((targetA + wob + pump) - G.angle) * 0.1;
@@ -915,7 +902,6 @@ function gaugeLoop(now) {
     glow.setAttribute('stroke-dasharray', `${(p * 100).toFixed(2)} 100`);
     glow.style.opacity = p < 0.003 ? '0' : '0.6';
   }
-  // пройденные деления загораются
   if (S.tickEls && S.tickEls.length) {
     const lit = p < 0.001 ? -1 : Math.round(p * 40);
     if (lit !== S.lastLit) {
@@ -923,7 +909,6 @@ function gaugeLoop(now) {
       for (let i = 0; i < S.tickEls.length; i++) S.tickEls[i].classList.toggle('lit', i <= lit);
     }
   }
-  // пульс на оси, пока идёт работа
   const pulse = document.getElementById('hubPulse');
   if (pulse) {
     const ph = (now * 0.00115) % 1;
@@ -969,7 +954,6 @@ function gaugeLoop(now) {
 
 function setProgress(p) { G.target = Math.max(0, Math.min(1, p)); }
 
-/* ───────────────────────── этапы и точки под шкалой ───────────────────────── */
 function syncScanUi() {
   const dots = document.getElementById('gDots');
   if (!dots) return;
@@ -1014,7 +998,6 @@ function syncScanUi() {
   }
 }
 
-/* ───────────────────────── искры на конце дуги и финальный залп ───────────────────────── */
 const SPK = { last: 0, acc: 0, parts: [], burstDone: false };
 
 function gaugeHeadXY(p) {
@@ -1052,14 +1035,12 @@ function drawGaugeSparks(now) {
   const hd = gaugeHeadXY(p);
   const hx = hd.x * scale, hy = hd.y * scale;
 
-  // пока идёт работа — редкие искры с конца дуги
   if (G.activity > 0.05 && p > 0.004) {
     SPK.acc += 15 * dt;
     while (SPK.acc >= 1 && SPK.parts.length < 16) { SPK.acc -= 1; SPK.parts.push(mkSpark(hx, hy, hd.a, 1)); }
   }
   SPK.acc = Math.min(SPK.acc, 1);
 
-  // финальный залп
   if (G.burstAt && !SPK.burstDone) {
     SPK.burstDone = true;
     for (let i = 0; i < 34; i++) SPK.parts.push(mkSpark(hx, hy, hd.a, 1.7));
@@ -1100,7 +1081,6 @@ function burstGauge() {
   setTimeout(() => { svg.classList.remove('done'); card.classList.remove('done'); }, 1000);
 }
 
-// ждём, пока шкала плавно доедет до 100 %, и только потом показываем итог
 function settleGauge(maxMs = 2200) {
   return new Promise((resolve) => {
     const t0 = performance.now();
@@ -1116,7 +1096,6 @@ function bump(doneInc) {
   setProgress(S.phaseBase + S.phaseWeight * Math.min(1, S.phaseDone / Math.max(1, S.phaseTotal)));
 }
 
-/* ───────────────────────── запуск действий ───────────────────────── */
 function estimate(items, mode) {
   let n = 0;
   for (const it of items) {
@@ -1153,7 +1132,6 @@ async function runSequence(steps, opts = {}) {
     if (!st) continue;
     phases.push(st);
   }
-  // веса фаз для общей шкалы
   const rawW = phases.map((p) => p.action === 'scan' ? 0.32 : (p.action === 'apply' ? 0.68 : 0.5));
   const sumW = rawW.reduce((a, b) => a + b, 0) || 1;
   let base = 0;
@@ -1163,7 +1141,6 @@ async function runSequence(steps, opts = {}) {
     const st = phases[i];
     const w = rawW[i] / sumW;
     const items = st.ids ? st.ids.map((id) => S.byId.get(id)).filter(Boolean) : S.items;
-    // этапы и счётчик текущего запуска
     const secOrder = S.sections.map((x) => x.id).filter((sid) => items.some((it) => it.section === sid));
     S.cur = { ids: items.map((it) => it.id), done: {}, states: {}, stages: {}, order: secOrder, curId: null, finished: false, action: st.action };
     S.phaseBase = base; S.phaseWeight = w; S.phaseDone = 0; S.phaseTotal = estimate(items, st.action);
@@ -1179,7 +1156,6 @@ async function runSequence(steps, opts = {}) {
     setProgress(base);
   }
 
-  // Проверка после изменений: заново сканируем и подтверждаем результат по каждому пункту.
   const changed = phases.filter((p) => p.action === 'apply' || p.action === 'revert');
   S.compare = null;
   if (ok && changed.length) {
@@ -1199,7 +1175,6 @@ async function runSequence(steps, opts = {}) {
     S.cur.finished = true;
     S.cur.curId = null;
   }
-  // шкала плавно доходит до 100 %, и только потом окно показывает итог — без рывка
   setProgress(1);
   G.target = 1;
   S.stage = ok ? 'Завершаю…' : 'Останавливаюсь…';
@@ -1224,7 +1199,6 @@ async function runSequence(steps, opts = {}) {
   if (opts.summary && ok && S.compare) showSummary(S.compare);
 }
 
-// сколько параметров реестра, служб и задач сейчас включено (по последним данным скана)
 function snapCounts() {
   const c = { reg: 0, service: 0, task: 0 };
   for (const it of S.items) {
@@ -1235,9 +1209,7 @@ function snapCounts() {
   return c;
 }
 
-// тихий повторный скан: ставит галочку «подтверждено» и собирает «после» для сравнения
 async function verifyAfter(action, ids) {
-  // id вне каталога (например, dns_best) сканом не проверяются — их не считаем ошибкой
   const known = new Set(ids.filter((id) => S.byId.has(id)));
   const m = { ok: ids.length - known.size, fail: [], total: ids.length };
   const want = known;
@@ -1275,10 +1247,9 @@ async function refreshBackups() {
   try {
     S.backups = await window.teleoff.listBackups();
     S.backupAt = new Map(S.backups.map((b) => [b.id, Date.parse(b.appliedAt) || 0]));
-  } catch { /* остаётся прежний список */ }
+  } catch {  }
 }
 
-// Нужна ли перезагрузка: пункт изменён TeleOff уже после последней загрузки Windows.
 function needsReboot(it, st) {
   if (!it || !it.reboot || !st || !st.backedUp) return false;
   const at = S.backupAt.get(it.id) || 0;
@@ -1366,7 +1337,6 @@ function handleEvent(ev, phase) {
   }
 }
 
-/* ───────────────────────── права администратора ───────────────────────── */
 function requireAdmin() {
   if (S.admin) return Promise.resolve(true);
   return new Promise((resolve) => {
@@ -1391,7 +1361,6 @@ function requireAdmin() {
   });
 }
 
-/* ───────────────────────── подтверждение: что изменится ───────────────────────── */
 function confirmDisable(ids) {
   const list = ids.map((id) => S.byId.get(id)).filter(Boolean);
   if (!list.length) return Promise.resolve(false);
@@ -1411,7 +1380,6 @@ function confirmDisable(ids) {
   });
 }
 
-/* ───────────────────────── подтверждение: вернуть как было ───────────────────────── */
 function confirmRevert(ids, all) {
   const list = (ids || []).map((id) => S.backups.find((b) => b.id === id)).filter(Boolean);
   if (!list.length) return Promise.resolve(false);
@@ -1430,7 +1398,6 @@ function confirmRevert(ids, all) {
   });
 }
 
-/* ───────────────────────── итог «до / после» ───────────────────────── */
 const CH_LABEL = { reg: 'Параметры реестра', service: 'Службы', task: 'Плановые задачи' };
 
 function showSummary(cmp) {
@@ -1472,7 +1439,6 @@ function showSummary(cmp) {
   });
 }
 
-/* ───────────────────────── точка восстановления ───────────────────────── */
 function ensureGate() {
   if (S.restore.created || S.restore.skipped) return Promise.resolve(true);
   return new Promise((resolve) => openGateModal(resolve));
@@ -1540,7 +1506,6 @@ function openGateModal(resolve, forceCreate) {
     checking = true;
     const acts = $('#gateActions');
     if (acts) acts.querySelectorAll('button').forEach((b) => { b.disabled = true; });
-    // пока точка создаётся, «продолжить без точки» и отмена недоступны
     const sw = $('#gateSkipWrap');
     if (sw) sw.classList.add('off');
     const box = $('#gateBox');
@@ -1620,7 +1585,6 @@ function openGateModal(resolve, forceCreate) {
   if (chk && btn) chk.addEventListener('change', () => { btn.disabled = !chk.checked; });
 }
 
-/* ───────────────────────── окна ───────────────────────── */
 let modalActionHandler = null;
 let modalStrict = false;
 
@@ -1647,9 +1611,7 @@ function toast(msg) {
   toast._t = setTimeout(() => { t.hidden = true; }, 3200);
 }
 
-/* ───────────────────────── события ───────────────────────── */
 function bindGlobalEvents() {
-  // клики
   document.addEventListener('click', (e) => {
     const nav = e.target.closest('[data-nav]');
     if (nav) {
@@ -1703,18 +1665,15 @@ function bindGlobalEvents() {
     }
   });
 
-  // переключатели
   document.addEventListener('change', (e) => {
     const t = e.target;
     if (t && t.matches && t.matches('input[data-toggle]')) onToggle(t.dataset.toggle, t.checked);
   });
 
-  // окно: клик по фону закрывает, если это не обязательное окно
   $('#modal').addEventListener('mousedown', (e) => {
     if (e.target.id === 'modal' && !modalStrict) closeModal();
   });
 
-  // лёгкий наклон стекла от курсора
   document.addEventListener('pointermove', (e) => {
     const tilt = e.target.closest && e.target.closest('.tilt');
     if (lastTilt && lastTilt !== tilt) { lastTilt.style.transform = ''; lastTilt = null; }
@@ -1728,7 +1687,6 @@ function bindGlobalEvents() {
   });
   document.addEventListener('pointerleave', () => { if (lastTilt) { lastTilt.style.transform = ''; lastTilt = null; } });
 
-  // колесо мыши не должно менять значения переключателей
   document.addEventListener('wheel', (e) => { if (document.activeElement && document.activeElement.matches && document.activeElement.matches('input[data-toggle]')) document.activeElement.blur(); }, { passive: true });
 }
 
@@ -1768,7 +1726,6 @@ async function onAction(act, el) {
     case 'disable': {
       if (!(await requireAdmin())) return;
       if (counts().unknown === mainItems().length) {
-        // сначала быстрый поиск, потом показываем, что выключим
         await runSequence([{ action: 'scan' }]);
       }
       const ids = onIds(mainItems());
@@ -1895,7 +1852,6 @@ async function onToggle(id, checked) {
   const st = S.status[id];
   if (!it || !st || S.running) { render(); return; }
   if (checked) {
-    // включить обратно = вернуть сохранённое значение
     if (!st.backedUp) { toast('Это значение выключено не TeleOff — менять его нужно вручную'); render(); return; }
     if (!(await requireAdmin())) { render(); return; }
     runSequence([{ action: 'revert', ids: [id] }], { returnView: S.view, summary: true, toast: (ok) => ok ? 'Пункт снова включён' : 'Завершено с ошибками' });

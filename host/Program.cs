@@ -1,6 +1,3 @@
-// TeleOff — лёгкая оболочка: окно Windows + WebView2 (Edge, уже есть в Windows 10/11).
-// Интерфейс (ui/) и движок (engine/ps.ps1, catalog.json) лежат внутри exe и
-// распаковываются в %LOCALAPPDATA%\TeleOff\app при запуске.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -38,7 +35,6 @@ namespace TeleOff
             AppDomain.CurrentDomain.AssemblyResolve += ResolveAssembly;
             try { ExtractAll(); } catch { }
 
-            // загрузчик WebView2 ищем в распакованной папке
             try { SetDllDirectory(VendorDir); LoadLibrary(Path.Combine(VendorDir, "WebView2Loader.dll")); } catch { }
 
             Application.EnableVisualStyles();
@@ -132,7 +128,6 @@ namespace TeleOff
             ClientSize = new Size(1260, 820);
             MinimumSize = new Size(1000, 680);
             BackColor = Color.FromArgb(4, 3, 8);
-            // отладочный размер окна для проверки вёрстки: TELEOFF_SIZE=1000x680
             string sz = Environment.GetEnvironmentVariable("TELEOFF_SIZE");
             if (!string.IsNullOrEmpty(sz))
             {
@@ -158,15 +153,13 @@ namespace TeleOff
             if (!dwmCorners) ApplyCorners();
         }
 
-        // Скруглённые углы окна: в Windows 11 — штатно через DWM,
-        // в старых Windows — скруглённой областью окна.
         void ApplyCorners()
         {
             if (Handle == IntPtr.Zero || WindowState == FormWindowState.Minimized) return;
             bool max = WindowState == FormWindowState.Maximized;
             try
             {
-                int pref = max ? 1 : 2; // DWMWCP_DONOTROUND / DWMWCP_ROUND
+                int pref = max ? 1 : 2;
                 dwmCorners = DwmSetWindowAttribute(Handle, 33, ref pref, 4) == 0;
             }
             catch { dwmCorners = false; }
@@ -181,8 +174,6 @@ namespace TeleOff
             catch { }
         }
 
-        // Своя «безрамочная» рамка: заголовок Windows убран, но окно по-прежнему
-        // тянется за края и разворачивается штатно.
         protected override void WndProc(ref Message m)
         {
             const int WM_NCCALCSIZE = 0x0083;
@@ -247,7 +238,6 @@ namespace TeleOff
             if (!e.IsSuccess) return;
             string shot = Environment.GetEnvironmentVariable("TELEOFF_SHOT");
             if (string.IsNullOrEmpty(shot)) return;
-            // отладочный снимок окна (используется при сборке для проверки)
             try
             {
                 int wait = 3000;
@@ -282,7 +272,6 @@ namespace TeleOff
         {
             if (web == null) return;
             string s = ser.Serialize(obj);
-            // веб-объект WebView2 трогаем только в потоке окна
             Action send = delegate { try { if (core != null) core.PostWebMessageAsJson(s); } catch { } };
             try
             {
@@ -341,7 +330,6 @@ namespace TeleOff
             }
         }
 
-        // Первый шаг до интернета: адрес роутера из активного адаптера.
         string GetGateway()
         {
             try
@@ -366,7 +354,6 @@ namespace TeleOff
             return "";
         }
 
-        // Один замер: короткий пакет и время ответа.
         class PingTarget
         {
             public string id, name, host, kind, ip = "";
@@ -396,9 +383,6 @@ namespace TeleOff
             catch { }
         }
 
-        // Пять раундов по одному пакету на адрес с паузой между раундами.
-        // Так пакеты не уходят пачкой всем серверам сразу — меньше ложных потерь от ограничения ответов на ping.
-        // Пропущенный пакет один раз повторяется: если ответа снова нет — это настоящая потеря.
         Dictionary<string, object> RunPing()
         {
             var result = new Dictionary<string, object>();
@@ -432,14 +416,12 @@ namespace TeleOff
                             PingOnce(t, 600);
                             t.sent++;
                         }
-                        // два раунда без ответа — узел считается недоступным, не ждём таймауты до конца
                         if (round == 1)
                         {
                             foreach (var t in list) if (t.received == 0) t.dead = true;
                         }
                         if (round < rounds - 1) System.Threading.Thread.Sleep(320);
                     }
-                    // повторная попытка для пропущенных пакетов
                     System.Threading.Thread.Sleep(350);
                     foreach (var t in list)
                     {
@@ -529,8 +511,6 @@ namespace TeleOff
             }
             else if (a != null && a.StartsWith("resize-"))
             {
-                // Тянем за край окна: интерфейс закрывает всю площадь, поэтому
-                // край определяет страница и передаёт сюда сторону (l, r, t, b и углы).
                 if (WindowState != FormWindowState.Normal) return;
                 int ht = 0;
                 switch (a.Substring(7))
@@ -572,8 +552,6 @@ namespace TeleOff
             if (catalogFull == null) catalogFull = new ArrayList();
         }
 
-        // Видеокарта: читаем описания адаптеров из реестра (без WMI и без запуска процессов).
-        // NVIDIA важнее встроенной Intel/AMD, чтобы на ноутбуках показывать дискретную карту.
         void EnsureGpu()
         {
             if (gpuVendor != null) return;
@@ -698,8 +676,6 @@ namespace TeleOff
             return new ArrayList(list);
         }
 
-        // Для отката: к обычным пунктам каталога добавляем резервные копии,
-        // которых нет в каталоге (например, "dns_best" — лучший DNS из проверки задержки).
         ArrayList PickRevertItems(List<string> ids)
         {
             var items = PickItems(ids);

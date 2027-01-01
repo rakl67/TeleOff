@@ -66,8 +66,6 @@ function Get-Task([string]$full) {
     return Get-ScheduledTask -TaskPath $t.path -TaskName $t.name -ErrorAction SilentlyContinue
 }
 
-# Кэш служб и задач: один запрос на весь запуск вместо запроса на каждую проверку —
-# скан и выключение идут в разы быстрее.
 $script:SvcMap = $null
 $script:TaskMap = $null
 
@@ -140,7 +138,6 @@ function Check-Label($c) {
     return "$($c.type)"
 }
 
-# ───── сетевые адаптеры (энергосбережение) ─────
 $script:NetKeys = $null
 function Get-NetKeys {
     if ($null -ne $script:NetKeys) { return $script:NetKeys }
@@ -164,7 +161,6 @@ function Get-NetKeys {
     return $script:NetKeys
 }
 
-# ───── GPU: MSI, NVIDIA, AMD ─────
 function Get-GpuClassKeys([string]$vendor) {
     $out = @()
     $base = 'SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
@@ -199,7 +195,6 @@ function Get-MsiAdapters {
     return $out
 }
 
-# ───── очистка временных файлов ─────
 $script:JunkSize = $null
 function Format-Size([long]$b) {
     if ($b -ge 1GB) { return ('{0:N1} ГБ' -f ($b / 1GB)) }
@@ -229,8 +224,6 @@ function Get-JunkTargets {
     return $t
 }
 
-# Свежие файлы не считаем и не трогаем: их может держать установщик или сама программа.
-# $ageMin — порог в минутах (0 — возраст не проверять, 10 — временные файлы, 1440 — кэши).
 function Test-OldEnough([string]$file, [int]$ageMin) {
     if ($ageMin -le 0) { return $true }
     try { return ((Get-Date) - [System.IO.File]::GetLastWriteTime($file)).TotalMinutes -ge $ageMin } catch { return $false }
@@ -286,8 +279,6 @@ function Get-JunkSize {
     return $total
 }
 
-# Остаток после очистки: некоторые файлы заняты программами и их не удалить.
-# Запоминаем его, чтобы после очистки пункт считался выполненным, а не «есть что чистить».
 function Clean-StateFile {
     try { return (Join-Path (Split-Path $job.backupDir -Parent) 'cleanup.json') } catch { return $null }
 }
@@ -352,8 +343,6 @@ function Clear-Junk([string]$path, [int]$ageMin) {
     return @{ freed = $freed; removed = $removed }
 }
 
-# ───── чистая очистка мусора (отдельная вкладка) ─────
-# Удаляет только кэш и временные файлы. Аккаунты, куки, сохранения и личные файлы не трогает.
 function Clear-JunkSafe([string]$path, [int]$ageMin) {
     $freed = [long]0; $removed = 0
     if (-not (Test-Path -LiteralPath $path)) { return @{ freed = 0; removed = 0 } }
@@ -450,14 +439,12 @@ function Get-RecycleInfo {
     return @{ size = $size; count = $count }
 }
 
-# Порог «свежести» категории в минутах: 0 — не проверять, 10 — временные файлы, 1440 — кэши (сутки).
 function Get-CatAgeMin($c) {
     if ($c.ageMin) { return [int]$c.ageMin }
     if ($c.age) { return 10 }
     return 0
 }
 
-# Открытые программы: их кэш не трогаем, чтобы не сломать работу приложения.
 $script:ProcSet = $null
 function Get-ProcSet {
     if ($null -ne $script:ProcSet) { return $script:ProcSet }
@@ -734,7 +721,6 @@ function Do-JunkClean {
         $idx++
         Emit @{ t = 'junk-start'; id = $c.id; title = $c.title; index = $idx; count = $count }
         Start-Sleep -Milliseconds 320
-        # Программа открыта — её кэш не трогаем, чтобы не сломать работу и не потерять данные.
         $open = @(Get-JunkRunning $c)
         if ($open.Count -gt 0) {
             $skipped++
@@ -796,7 +782,6 @@ function Do-JunkClean {
     Emit @{ t = 'result'; ok = $true; freed = $totalFreed; count = $count; skipped = $skipped; message = $msg }
 }
 
-# ───── системные настройки из bat-пака: хранилище, NTFS, TCP, загрузка ─────
 $script:ReservedState = $null
 function Get-ReservedState {
     if ($null -ne $script:ReservedState) { return $script:ReservedState }
@@ -830,7 +815,6 @@ function Set-LastAccess([int]$v) {
     if ($LASTEXITCODE -ne 0) { throw "fsutil завершился с кодом $LASTEXITCODE" }
 }
 
-# ───── TRIM, файл подкачки, память, диагностика ─────
 $script:TrimState = $null
 function Get-TrimState {
     if ($null -ne $script:TrimState) { return $script:TrimState }
@@ -876,8 +860,6 @@ function Get-RamGB {
     try { return [Math]::Round([double](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB, 1) } catch { return 0 }
 }
 
-# Совет для игр и тяжёлых программ: мало ОЗУ — подкачка больше, много ОЗУ — 16 ГБ с запасом.
-# Огромные файлы (60–100 ГБ) не нужны: они только зря занимают диск.
 function Get-RecPageMB([double]$ramGB) {
     if ($ramGB -le 4) { return 8192 }
     if ($ramGB -le 8) { return 12288 }
@@ -896,8 +878,6 @@ function Get-Native([string]$exe, [string]$argLine) {
     $p.StartInfo = $psi
     [void]$p.Start()
     $se = $p.StandardError.ReadToEndAsync()
-    # Разные системные утилиты пишут по-разному: одни в кодовой странице консоли (866),
-    # другие в ANSI (1251). Читаем сырые байты и выбираем наиболее правдоподобную кодировку.
     $raw = New-Object System.IO.MemoryStream
     try {
         $st = $p.StandardOutput.BaseStream
@@ -967,7 +947,6 @@ function Get-BootInfo {
     return $o
 }
 
-# 'on' — телеметрия работает, 'off' — уже выключено, 'absent' — нет в системе
 function Get-CheckState($c) {
     if ($c.type -eq 'reg') {
         $r = Read-Reg $c.hive $c.path $c.name
@@ -1718,7 +1697,6 @@ function Do-PagefileSet {
     $cur = Get-PagingFiles
     $lines = @($cur.lines)
     $gb = [Math]::Round($rec / 1024)
-    # Уже стоит ровно столько же — ничего не меняем.
     if ($lines.Count -eq 1 -and ([string]$lines[0]).Trim() -match ('^[A-Za-z]:\\pagefile\.sys\s+' + $rec + '\s+' + $rec + '$')) {
         Emit @{ t = 'result'; ok = $true; changed = $false; recMB = $rec; message = "Файл подкачки уже $gb ГБ — это оптимально" }
         return
@@ -1744,6 +1722,70 @@ function Do-PagefileSet {
     Set-PagingFiles @("C:\pagefile.sys $rec $rec")
     Save-Backup $bak
     Emit @{ t = 'result'; ok = $true; changed = $true; recMB = $rec; message = "Файл подкачки изменён на $gb ГБ. Изменение заработает после перезагрузки." }
+}
+
+function Invoke-ChkdskScan {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'chkdsk.exe'
+    $psi.Arguments = 'C: /scan'
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo = $psi
+    [void]$p.Start()
+    $se = $p.StandardError.ReadToEndAsync()
+    $enc = [Text.Encoding]::GetEncoding(1251)
+    $all = New-Object System.Text.StringBuilder
+    $pending = ''
+    $stage = ''
+    $stageNo = 0
+    $stagePct = 0
+    $lastPct = -1
+    try {
+        $st = $p.StandardOutput.BaseStream
+        $buf = New-Object byte[] 4096
+        while (($n = $st.Read($buf, 0, $buf.Length)) -gt 0) {
+            $pending += $enc.GetString($buf, 0, $n)
+            $parts = [Regex]::Split($pending, "[\r\n]")
+            for ($i = 0; $i -lt $parts.Length - 1; $i++) {
+                $ln = $parts[$i].Trim()
+                if ($ln.Length -eq 0) { continue }
+                [void]$all.AppendLine($ln)
+                if ($ln -match '^(?:Этап|Stage)\s+(\d+)\s*\.\s*(.+)$') {
+                    $stageNo = [int]$Matches[1]
+                    $stagePct = 0
+                    $stage = 'Этап ' + $stageNo + '. ' + $Matches[2].Trim().TrimEnd('.')
+                    if ($lastPct -lt 0) { $lastPct = 0 }
+                    Emit @{ t = 'diag-progress'; tool = 'chkdsk'; stage = $stage; pct = $lastPct }
+                }
+                if ($ln -match 'стадия:\s*(\d+)\s*%\s*;\s*всего:') {
+                    $sp = [Math]::Min(100, [int]$Matches[1])
+                    if ($sp -gt $stagePct) {
+                        $stagePct = $sp
+                        $sn = [Math]::Max(1, $stageNo)
+                        $total = 3
+                        if ($sn -gt $total) { $total = $sn }
+                        $ov = [Math]::Min(100, [Math]::Floor((($sn - 1) + ($stagePct / 100.0)) / $total * 100))
+                        if ($ov -gt $lastPct) {
+                            $lastPct = $ov
+                            Emit @{ t = 'diag-progress'; tool = 'chkdsk'; stage = $stage; pct = $ov }
+                        }
+                    }
+                }
+            }
+            $pending = $parts[$parts.Length - 1]
+        }
+    } catch { }
+    if ($pending.Trim().Length -gt 0) { [void]$all.AppendLine($pending.Trim()) }
+    if (-not $p.WaitForExit(1800000)) { try { $p.Kill() } catch { } }
+    $errTxt = ''
+    try { $errTxt = [string]$se.Result } catch { }
+    $code = -1
+    try { $code = $p.ExitCode } catch { }
+    $p.Dispose()
+    return @{ code = $code; out = $all.ToString() + "`n" + $errTxt }
 }
 
 function Do-Diag {
@@ -1775,7 +1817,8 @@ function Do-Diag {
     }
     if ($tool -eq 'chkdsk') {
         Emit @{ t = 'step'; ok = $true; text = 'Проверяю диск C: (chkdsk /scan). Это может занять несколько минут…' }
-        $r = Get-Native 'chkdsk.exe' 'C: /scan'
+        Emit @{ t = 'diag-progress'; tool = 'chkdsk'; stage = 'Проверка диска C:'; pct = 0 }
+        $r = Invoke-ChkdskScan
         $t = [string]$r.out
         $ok = ($r.code -eq 0)
         if ($ok) { $msg = 'Ошибок файловой системы не найдено.' }
@@ -1819,7 +1862,6 @@ function Do-Checkpoint {
         Emit @{ t = 'step'; text = 'включаю защиту системы на диске C:' }
         try { Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop } catch { Emit @{ t = 'note'; text = $_.Exception.Message } }
     }
-    # Снимаем суточный лимит Windows на создание точек, иначе Checkpoint-Computer часто отказывает.
     try {
         $srKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
         if (-not (Test-Path $srKey)) { New-Item -Path $srKey -Force | Out-Null }
@@ -1827,7 +1869,6 @@ function Do-Checkpoint {
     } catch { }
 
     $force = ($null -ne $job.force) -and [bool]$job.force
-    # Свежая точка TeleOff уже есть — не ждём Windows, сразу берём её (если не просили создать именно новую).
     $latest = $null
     try { $latest = Get-ComputerRestorePoint | Sort-Object SequenceNumber -Descending | Select-Object -First 1 } catch { }
     if (-not $force -and $latest -and $latest.Description -match 'TeleOff' -and (Test-PointFresh $latest)) {
@@ -1839,8 +1880,6 @@ function Do-Checkpoint {
     if ($latest) { $baseline = [int]$latest.SequenceNumber }
 
     Emit @{ t = 'step'; text = 'запускаю создание точки восстановления «TeleOff»' }
-    # Windows иногда «доводит» точку минутами, а Checkpoint-Computer при этом не возвращает ответ.
-    # Поэтому запускаем его в отдельном процессе, а сами просто ждём появления новой точки.
     $desc = 'TeleOff — перед отключением телеметрии'
     $creator = Start-Job -ScriptBlock {
         param($d)
@@ -1863,7 +1902,6 @@ function Do-Checkpoint {
                 $out = @(Receive-Job $creator -Keep -ErrorAction SilentlyContinue)
                 foreach ($line in $out) { if ($line -like 'ERR *') { $failMsg = $line.Substring(4) } }
                 if ($failMsg) {
-                    # ошибка создания (например, Windows не даёт вторую точку за сутки) — проверим ещё раз
                     Start-Sleep -Milliseconds 800
                     try { $new = @(Get-ComputerRestorePoint | Where-Object { $_.SequenceNumber -gt $baseline } | Sort-Object SequenceNumber -Descending | Select-Object -First 1) } catch { $new = @() }
                     if ($new.Count -gt 0 -and $new[0]) { $found = $new[0] }
@@ -1881,7 +1919,6 @@ function Do-Checkpoint {
         return
     }
 
-    # Новой точки нет: если есть свежая точка за сутки — она подходит как страховка.
     $latest2 = $null
     try { $latest2 = Get-ComputerRestorePoint | Sort-Object SequenceNumber -Descending | Select-Object -First 1 } catch { }
     if (-not $force -and $latest2 -and (Test-PointFresh $latest2)) {
@@ -1925,7 +1962,6 @@ function Do-DeletePoint {
     $p = $point[0]
     $t = Get-PointTime $p
 
-    # Ищем теневую копию этой точки: ближайшую по времени создания (запас 15 минут).
     $shadow = ''
     $shadows = @(Get-CimInstance Win32_ShadowCopy -ErrorAction SilentlyContinue)
     if ($t -ne [datetime]::MinValue) {
@@ -1938,7 +1974,6 @@ function Do-DeletePoint {
         }
         if ($best -and $bestDiff -lt 900) { $shadow = $best }
     }
-    # Если по времени не нашли, а тень всего одна — берём её.
     if (-not $shadow -and $shadows.Count -eq 1) { $shadow = [string]$shadows[0].ID }
 
     Emit @{ t = 'step'; text = "удаляю точку восстановления: $($p.Description)" }
@@ -1967,7 +2002,6 @@ function Do-DeletePoint {
         }
     }
 
-    # Проверяем, исчезла ли точка. Если нет — пробуем удалить теневую копию через WMI.
     $still = $false
     try { $still = @(Get-ComputerRestorePoint | Where-Object { [int]$_.SequenceNumber -eq $seq }).Count -gt 0 } catch { $still = $false }
     if ($still -and $shadow) {

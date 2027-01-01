@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# Сборка TeleOff.exe (WinForms + WebView2, один файл ~1,3 МБ).
-# Требуется только штатный компилятор C# из .NET Framework 4.x (есть в Windows 10/11).
 set -e
 cd "$(dirname "$0")/.."
 
 FW="C:/Windows/Microsoft.NET/Framework64/v4.0.30319"
 CSC="$FW/csc.exe"
 
-# каталог пунктов для оболочки
 node engine/build-catalog.js
 
 mkdir -p dist
