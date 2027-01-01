@@ -1202,7 +1202,7 @@ function Get-AppxInstalled {
     if ($null -ne $script:AppxCache) { return $script:AppxCache }
     $set = @{}
     try {
-        foreach ($p in @(Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue)) {
+        foreach ($p in @(Get-AppxPackage -ErrorAction SilentlyContinue)) {
             if ($p.Name) { $set[[string]$p.Name] = $true }
         }
     } catch { }
@@ -1219,12 +1219,35 @@ function Summarize($states) {
     return 'absent'
 }
 
+$script:BakRegPath = 'SOFTWARE\TeleOff\Backups'
 function Backup-File([string]$id) { Join-Path $job.backupDir "$id.json" }
 
-function Load-Backup([string]$id, $item) {
+function Read-BackupRaw([string]$id) {
     $f = Backup-File $id
     if (Test-Path -LiteralPath $f) {
-        try { return Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
+        try { $t = Get-Content -LiteralPath $f -Raw -Encoding UTF8; if ($t) { return [string]$t } } catch { }
+    }
+    try {
+        $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($script:BakRegPath, $false)
+        if ($null -ne $k) {
+            try { $v = $k.GetValue([string]$id, $null); if ($null -ne $v) { return [string]$v } } finally { $k.Close() }
+        }
+    } catch { }
+    return $null
+}
+
+function Remove-Backup([string]$id) {
+    try { Remove-Item -LiteralPath (Backup-File $id) -Force -ErrorAction SilentlyContinue } catch { }
+    try {
+        $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($script:BakRegPath, $true)
+        if ($null -ne $k) { try { $k.DeleteValue([string]$id, $false) } finally { $k.Close() } }
+    } catch { }
+}
+
+function Load-Backup([string]$id, $item) {
+    $raw = Read-BackupRaw $id
+    if ($raw) {
+        try { return $raw | ConvertFrom-Json } catch { }
     }
     return [pscustomobject]@{ id = $id; title = $item.title; appliedAt = (Get-Date).ToString('o'); entries = @() }
 }
@@ -1232,7 +1255,14 @@ function Load-Backup([string]$id, $item) {
 function Save-Backup($bak) {
     if (-not (Test-Path -LiteralPath $job.backupDir)) { New-Item -ItemType Directory -Path $job.backupDir -Force | Out-Null }
     $bak.entries = @($bak.entries)
-    $bak | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Backup-File $bak.id) -Encoding UTF8
+    $json = $bak | ConvertTo-Json -Depth 8
+    Set-Content -LiteralPath (Backup-File $bak.id) -Encoding UTF8 -Value $json
+    try {
+        $k = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($script:BakRegPath)
+        if ($null -ne $k) {
+            try { $k.SetValue([string]$bak.id, ($bak | ConvertTo-Json -Depth 8 -Compress), [Microsoft.Win32.RegistryValueKind]::String) } finally { $k.Close() }
+        }
+    } catch { }
 }
 
 function Has-Entry($bak, [string]$key) {
@@ -1258,7 +1288,7 @@ function Do-Scan {
             $res += @{ label = (Check-Label $c); state = $st; type = $c.type }
             Emit @{ t = 'check'; id = $item.id; label = (Check-Label $c); state = $st }
         }
-        $hasBackup = Test-Path -LiteralPath (Backup-File $item.id)
+        $hasBackup = ($null -ne (Read-BackupRaw $item.id))
         Emit @{ t = 'item'; id = $item.id; state = (Summarize $states); checks = $res; backedUp = [bool]$hasBackup }
     }
     $sw.Stop()
@@ -1666,19 +1696,37 @@ Remove-Item -LiteralPath $run -Force -ErrorAction SilentlyContinue
                     else { Emit @{ t = 'step'; id = $item.id; ok = $true; text = "уже настроено: $label" }; $skipped++ }
                 }
                 elseif ($c.type -eq 'appx') {
-                    $pk = @(Get-AppxPackage -AllUsers -Name $c.name -ErrorAction SilentlyContinue)
-                    if ($pk.Count -eq 0) { Emit @{ t = 'step'; id = $item.id; ok = $true; text = "нет в системе: $label" }; $skipped++; continue }
-                    foreach ($p in $pk) {
-                        try { Remove-AppxPackage -Package $p.PackageFullName -AllUsers -ErrorAction Stop }
-                        catch { Remove-AppxPackage -Package $p.PackageFullName -ErrorAction Stop }
+                    $removed = 0; $failMsg = ''
+                    foreach ($p in @(Get-AppxPackage -Name $c.name -ErrorAction SilentlyContinue)) {
+                        try { Remove-AppxPackage -Package $p.PackageFullName -ErrorAction Stop; $removed++ }
+                        catch {
+                            try { Remove-AppxPackage -Package $p.PackageFullName -AllUsers -ErrorAction Stop; $removed++ }
+                            catch { if (-not $failMsg) { $failMsg = $_.Exception.Message } }
+                        }
+                    }
+                    foreach ($p in @(Get-AppxPackage -AllUsers -Name $c.name -ErrorAction SilentlyContinue)) {
+                        $inst = $false
+                        try { $inst = @($p.PackageUserInformation | Where-Object { [string]$_.InstallState -ne 'Staged' }).Count -gt 0 } catch { }
+                        if (-not $inst) { continue }
+                        try { Remove-AppxPackage -Package $p.PackageFullName -AllUsers -ErrorAction Stop; $removed++ }
+                        catch { if (-not $failMsg) { $failMsg = $_.Exception.Message } }
                     }
                     try {
                         $prov = @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $c.name -or $_.PackageName -like "$($c.name)*" })
-                        foreach ($pd in $prov) { try { Remove-AppxProvisionedPackage -Online -PackageName $pd.PackageName -ErrorAction Stop | Out-Null } catch { } }
+                        foreach ($pd in $prov) {
+                            try { Remove-AppxProvisionedPackage -Online -PackageName $pd.PackageName -ErrorAction Stop | Out-Null; $removed++ } catch { }
+                        }
                     } catch { }
                     $script:AppxCache = $null
-                    Emit @{ t = 'step'; id = $item.id; ok = $true; text = "удаляю приложение: $label" }
-                    $changed++
+                    if ($removed -gt 0) {
+                        Emit @{ t = 'step'; id = $item.id; ok = $true; text = "удаляю приложение: $label" }
+                        $changed++
+                    } elseif ($failMsg) {
+                        throw $failMsg
+                    } else {
+                        Emit @{ t = 'step'; id = $item.id; ok = $true; text = "уже удалено: $label" }
+                        $skipped++
+                    }
                 }
                 elseif ($c.type -eq 'cleanup') {
                     $freed = [long]0
@@ -1727,18 +1775,146 @@ Remove-Item -LiteralPath $run -Force -ErrorAction SilentlyContinue
     Emit @{ t = 'apply-done'; items = $changedItems; values = $changedValues; ms = $sw.ElapsedMilliseconds }
 }
 
+$script:SvcDefaults = @{
+    'diagtrack' = 'Automatic'; 'dmwappushservice' = 'Manual'; 'wersvc' = 'Manual';
+    'xboxgipsvc' = 'Manual'; 'xblauthmanager' = 'Manual'; 'xblgamesave' = 'Manual'; 'xboxnetapisvc' = 'Manual';
+    'nvtelemetrycontainer' = 'Automatic'; 'sysmain' = 'Automatic'; 'fax' = 'Manual'; 'mapsbroker' = 'Automatic';
+    'wpcmonSvc' = 'Manual'; 'semgrsvc' = 'Manual'; 'phonesvc' = 'Manual'; 'walletservice' = 'Manual';
+    'diagnosticshub.standardcollector.service' = 'Manual'; 'trkwks' = 'Automatic'; 'scardsvr' = 'Manual';
+    'scdeviceenum' = 'Manual'; 'scpolicysvc' = 'Manual'; 'lfsvc' = 'Manual'; 'wsearch' = 'Automatic';
+    'wmpnetworksvc' = 'Manual'; 'pcasvc' = 'Automatic'; 'wisvc' = 'Manual'
+}
+
+function Restore-DefaultCheck($c, $item) {
+    if ($c.type -eq 'reg') {
+        if ($null -ne $c.on) { Write-Reg $c.hive $c.path $c.name $c.on $c.kind }
+        else { Remove-Reg $c.hive $c.path $c.name }
+        return $true
+    }
+    if ($c.type -eq 'service') {
+        $s = Get-Service -Name $c.name -ErrorAction SilentlyContinue
+        if ($null -eq $s) { return $false }
+        $st = 'Manual'
+        try { $k = ([string]$c.name).ToLower(); if ($script:SvcDefaults.ContainsKey($k)) { $st = [string]$script:SvcDefaults[$k] } } catch { }
+        Set-Service -Name $c.name -StartupType $st
+        if ([string]$s.Status -ne 'Running') { try { Start-Service -Name $c.name -ErrorAction SilentlyContinue } catch { } }
+        return $true
+    }
+    if ($c.type -eq 'task') {
+        $t = Get-Task $c.path
+        if ($null -eq $t) { return $false }
+        $sp = Split-Task $c.path
+        Enable-ScheduledTask -TaskPath $sp.path -TaskName $sp.name -ErrorAction Stop | Out-Null
+        return $true
+    }
+    if ($c.type -eq 'taskmatch') {
+        $ts = @(Get-MatchedTasks $c.match)
+        $n = 0
+        foreach ($t in $ts) {
+            try { Enable-ScheduledTask -TaskPath $t.TaskPath -TaskName $t.TaskName -ErrorAction Stop | Out-Null; $n++ } catch { }
+        }
+        return ($n -gt 0)
+    }
+    if ($c.type -eq 'feature') {
+        $st = Get-FeatureState $c.name
+        if ($st -eq 'absent') { return $false }
+        if ($st -ne 'enabled') { Set-FeatureState $c.name 'enabled' | Out-Null }
+        return $true
+    }
+    if ($c.type -eq 'netpower') {
+        $keys = Get-NetKeys
+        if (@($keys).Count -eq 0) { return $false }
+        foreach ($nk in $keys) { Remove-Reg 'HKLM' $nk.path 'PnPCapabilities' }
+        return $true
+    }
+    if ($c.type -eq 'msi_gpu') {
+        $ad = Get-MsiAdapters
+        if (@($ad).Count -eq 0) { return $false }
+        foreach ($a in $ad) {
+            $path = "SYSTEM\CurrentControlSet\Enum\$($a.pnp)\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
+            Remove-Reg 'HKLM' $path 'MSISupported'
+        }
+        return $true
+    }
+    if ($c.type -eq 'nvidia_gpu') {
+        $keys = Get-GpuClassKeys 'nvidia'
+        if (@($keys).Count -eq 0) { return $false }
+        foreach ($k in $keys) { foreach ($n in @('DisableDynamicPstate', 'DisableAsyncPstates', 'EnablePerformanceMode')) { Remove-Reg 'HKLM' $k.path $n } }
+        return $true
+    }
+    if ($c.type -eq 'amd_gpu') {
+        $keys = Get-GpuClassKeys 'amd'
+        if (@($keys).Count -eq 0) { return $false }
+        foreach ($k in $keys) {
+            foreach ($n in @('EnableUlps', 'PP_ThermalAutoThrottlingEnable', 'DisablePowerGating', 'DisableVCEPowerGating', 'DisableUVDPowerGatingDynamic', 'DisableDrmdmaPowerGating')) { Remove-Reg 'HKLM' $k.path $n }
+            Remove-Reg 'HKLM' "$($k.path)\UMD" 'FlipQueueSize'
+        }
+        return $true
+    }
+    if ($c.type -eq 'reserved') {
+        if ((Get-ReservedState) -eq 'unknown') { return $false }
+        Set-ReservedState 'Enabled' | Out-Null
+        return $true
+    }
+    if ($c.type -eq 'lastaccess') {
+        if ((Get-LastAccess) -lt 0) { return $false }
+        Set-LastAccess 0
+        return $true
+    }
+    if ($c.type -eq 'trim') {
+        if ((Get-TrimState) -lt 0) { return $false }
+        & fsutil.exe behavior set DisableDeleteNotify 0 2>&1 | Out-Null
+        $script:TrimState = $null
+        return $true
+    }
+    if ($c.type -eq 'boot') {
+        $bi = Get-BootInfo
+        if (-not $bi.ok) { return $false }
+        & bcdedit.exe /timeout 30 2>&1 | Out-Null
+        & bcdedit.exe /deletevalue bootux 2>&1 | Out-Null
+        return $true
+    }
+    if ($c.type -eq 'lowdisk') {
+        Remove-Reg 'HKLM' 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoLowDiskSpaceChecks'
+        return $true
+    }
+    if ($c.type -eq 'dns') {
+        $ifs = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })
+        if ($ifs.Count -eq 0) { return $false }
+        foreach ($a in $ifs) { try { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction Stop } catch { } }
+        try { ipconfig.exe /flushdns | Out-Null } catch { }
+        return $true
+    }
+    return $false
+}
+
 function Do-Revert {
     if (-not (Test-Admin)) { Emit @{ t = 'fatal'; code = 'noadmin'; message = 'Нужны права администратора' }; return }
     $revertedItems = 0
     foreach ($item in @($job.items)) {
         Emit @{ t = 'item-start'; id = $item.id; title = $item.title }
-        $f = Backup-File $item.id
-        if (-not (Test-Path -LiteralPath $f)) {
-            Emit @{ t = 'step'; id = $item.id; ok = $true; text = 'менять нечего: сохранённых значений нет' }
-            Emit @{ t = 'item-done'; id = $item.id; changed = 0; skipped = 1; failed = 0 }
+        $raw = Read-BackupRaw $item.id
+        if (-not $raw) {
+            $fc = 0; $ff = 0
+            foreach ($c in @($item.checks)) {
+                try {
+                    if (Restore-DefaultCheck $c $item) { $fc++ }
+                } catch {
+                    $ff++
+                    Emit @{ t = 'step'; id = $item.id; ok = $false; text = "ошибка возврата — $($_.Exception.Message)" }
+                }
+            }
+            if ($fc -gt 0) {
+                Emit @{ t = 'step'; id = $item.id; ok = $true; text = 'возвращаю стандартные настройки Windows' }
+                $revertedItems++
+                Emit @{ t = 'item-done'; id = $item.id; changed = $fc; skipped = 0; failed = $ff }
+            } else {
+                Emit @{ t = 'step'; id = $item.id; ok = $true; text = 'сохранённых значений нет — возвращать нечего' }
+                Emit @{ t = 'item-done'; id = $item.id; changed = 0; skipped = 1; failed = $ff }
+            }
             continue
         }
-        $bak = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
+        $bak = $raw | ConvertFrom-Json
         $changed = 0; $failed = 0; $okItem = $true
         foreach ($e in @($bak.entries)) {
             try {
@@ -1835,7 +2011,7 @@ function Do-Revert {
                 Emit @{ t = 'step'; id = $item.id; ok = $false; text = "ошибка отката — $($_.Exception.Message)" }
             }
         }
-        if ($okItem) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue; $revertedItems++ }
+        if ($okItem) { Remove-Backup $item.id; $revertedItems++ }
         Emit @{ t = 'item-done'; id = $item.id; changed = $changed; skipped = 0; failed = $failed }
     }
     Emit @{ t = 'revert-done'; items = $revertedItems }
@@ -2410,15 +2586,7 @@ function Get-PowerSchemes {
 
 function Do-PowerInfo {
     $ps = Get-PowerSchemes
-    $prog = @(); $armed = @()
-    try { $prog = @((Get-Native 'powercfg.exe' '/devicequery wake_programmable').out -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } catch { }
-    try { $armed = @((Get-Native 'powercfg.exe' '/devicequery wake_armed').out -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } catch { }
-    $devices = @()
-    foreach ($d in $prog) {
-        if (-not $d) { continue }
-        $devices += @{ name = [string]$d; wake = ($armed -contains [string]$d) }
-    }
-    Emit @{ t = 'result'; ok = $true; schemes = @($ps.schemes); active = [string]$ps.active; devices = @($devices); admin = (Test-Admin) }
+    Emit @{ t = 'result'; ok = $true; schemes = @($ps.schemes); active = [string]$ps.active; admin = (Test-Admin) }
 }
 
 function Do-PowerSet {
@@ -2452,23 +2620,6 @@ function Do-PowerSet {
     Emit @{ t = 'result'; ok = $true; guid = $guid; name = $nm; message = ("Схема электропитания: " + $nm) }
 }
 
-function Do-WakeSet {
-    if (-not (Test-Admin)) { Emit @{ t = 'result'; ok = $false; code = 'noadmin'; message = 'Нужны права администратора' }; return }
-    $dev = ([string]$job.device).Replace('"', '').Trim()
-    if (-not $dev) { Emit @{ t = 'result'; ok = $false; message = 'Не указано устройство' }; return }
-    $arg = '/devicedisablewake "' + $dev + '"'
-    if ([bool]$job.enable) { $arg = '/deviceenablewake "' + $dev + '"' }
-    $res = Get-Native 'powercfg.exe' $arg
-    if ([int]$res.code -ne 0) {
-        $msg = ([string]$res.out).Trim()
-        if (-not $msg) { $msg = "powercfg завершился с кодом $($res.code)" }
-        Emit @{ t = 'result'; ok = $false; message = $msg }
-        return
-    }
-    if ([bool]$job.enable) { Emit @{ t = 'result'; ok = $true; message = "Устройство снова может будить компьютер: $dev" } }
-    else { Emit @{ t = 'result'; ok = $true; message = "Устройство больше не будит компьютер: $dev" } }
-}
-
 try {
     switch ($job.mode) {
         'scan' { Do-Scan }
@@ -2488,7 +2639,6 @@ try {
         'hardware' { Do-Hardware }
         'power-info' { Do-PowerInfo }
         'power-set' { Do-PowerSet }
-        'wake-set' { Do-WakeSet }
         default { Emit @{ t = 'fatal'; message = "неизвестный режим: $($job.mode)" } }
     }
 } catch {

@@ -43,7 +43,8 @@
     relaunchAdmin: function () { return call('relaunchAdmin'); },
     reboot: function () { return call('reboot'); },
     openRestore: function () { return call('openRestore'); },
-    openFolder: function () { return call('openFolder'); },
+    checkUpdate: function () { return call('checkUpdate'); },
+    installUpdate: function (url) { return call('installUpdate', { url: url }); },
     revealPath: function (path) { return call('revealPath', { path: path }); },
     win: function (a) { return call('win', { a: a }); },
   };

@@ -1,6 +1,6 @@
 'use strict';
 
-const PW = { loaded: false, loading: false, error: '', busy: '', schemes: [], active: '', devices: [], admin: false };
+const PW = { loaded: false, loading: false, error: '', busy: '', schemes: [], active: '', admin: false };
 
 function powerPanelHtml() {
   return `<div class="mem-grid" id="powerPanel">${powerPanelInner()}</div>`;
@@ -21,7 +21,6 @@ async function loadPower() {
   if (res && res.ok && r && r.ok) {
     PW.schemes = r.schemes || [];
     PW.active = r.active || '';
-    PW.devices = r.devices || [];
     PW.admin = !!r.admin;
     PW.error = '';
   } else {
@@ -70,16 +69,6 @@ function powerPanelInner() {
       <b>${esc(p.name)}</b><span>${isAct ? 'Сейчас выбрана' : esc(p.hint)}</span>
     </button>`;
   };
-  const devRows = (PW.devices || []).map((d) => {
-    const b = PW.busy === 'wake:' + d.name;
-    return `<div class="pw-dev">
-      <div class="pw-dev-t"><b>${esc(d.name)}</b><span>${d.wake ? 'может будить компьютер' : 'не будит компьютер'}</span></div>
-      <label class="switch" title="${d.wake ? 'Запретить устройству будить компьютер' : 'Разрешить устройству будить компьютер'}">
-        <input type="checkbox" data-wake="${esc(d.name)}" ${d.wake ? 'checked' : ''} ${busy ? 'disabled' : ''}>
-        <span class="tr"></span>
-      </label>
-    </div>`;
-  }).join('');
   return `<div class="mem-card glass glass--lite">
       <div class="mem-top">
         <span class="mem-ico">${I.power}</span>
@@ -90,13 +79,6 @@ function powerPanelInner() {
         <button class="btn btn-ghost btn-sm" data-act="power-refresh" ${busy ? 'disabled' : ''}>${I.restart}Обновить</button>
         <span class="mem-reboot">Схема применяется сразу</span>
       </div>
-    </div>
-    <div class="mem-card glass glass--lite">
-      <div class="mem-top">
-        <span class="mem-ico">${I.chip}</span>
-        <div class="mem-t"><b>Устройства, которые будят компьютер</b><span>Мышь, клавиатура, сетевая карта и USB-устройства могут включать ПК из сна. Выключите лишние — компьютер будет спать крепче.</span></div>
-      </div>
-      ${PW.devices.length ? `<div class="pw-devs">${devRows}</div>` : '<div class="mem-cur">Устройств, которым разрешено будить компьютер, не найдено.</div>'}
     </div>`;
 }
 
@@ -118,26 +100,3 @@ async function powerSet(target) {
   await loadPower();
 }
 
-async function wakeSet(device, checked) {
-  if (PW.busy || S.running) return;
-  if (!(await requireAdmin())) { updatePowerPanel(); return; }
-  PW.busy = 'wake:' + device;
-  updatePowerPanel();
-  let res = null;
-  try { res = await window.teleoff.run({ action: 'wake-set', device, enable: checked }); } catch (e) { res = { ok: false, error: String(e) }; }
-  const r = ((res && res.events) || []).find((e) => e.t === 'result');
-  PW.busy = '';
-  if (res && res.ok && r && r.ok) {
-    pushLog(r.message || 'Настройка пробуждения изменена', 'ok');
-    toast(r.message || 'Настройка пробуждения изменена');
-  } else {
-    toast((r && r.message) || (res && res.error) || 'Не удалось изменить настройку пробуждения');
-  }
-  await loadPower();
-}
-
-document.addEventListener('change', (e) => {
-  const t = e.target;
-  if (!t || !t.matches || !t.matches('input[data-wake]')) return;
-  wakeSet(t.dataset.wake, t.checked);
-});

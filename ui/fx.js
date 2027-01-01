@@ -72,12 +72,15 @@
 
     const fresh = out.filter((c) => !old.has(c.el));
     if (fresh.length) {
-      for (const c of fresh) {
-        const n = Math.min(3, Math.max(1, Math.round((c.w * c.h) / 90000)));
+      const big = fresh.filter((c) => c.h >= 70);
+      for (let i = 0; i < big.length && i < 4; i++) {
+        const c = big[i];
+        const n = Math.min(2, Math.max(1, Math.round((c.w * c.h) / 130000)));
         for (let k = 0; k < n && beads.length < MAX_BEADS; k++) spawnBeadOn(c);
+        if (i < 2 && slides.length < MAX_SLIDES) spawnSlideOn(c);
       }
-      if (slides.length < MAX_SLIDES) {
-        const c = pickCard(120);
+      if (!big.length && slides.length < MAX_SLIDES) {
+        const c = pickCard(50);
         if (c) spawnSlideOn(c);
       }
     }
@@ -489,7 +492,7 @@
     ctx.clearRect(0, 0, W, H);
 
     for (const b of bgDrops) {
-      const a = Math.min(1, b.age * 3) * Math.min(1, Math.max(0, (b.life - b.age) / 2.5));
+      const a = Math.min(1, b.age * 5) * Math.min(1, Math.max(0, (b.life - b.age) / 2.5));
       if (a <= 0.01) continue;
       const tw = 0.5 + 0.5 * Math.sin(b.age * 1.4 + b.seed);
       drawBead(b.x, b.y, b.r, a, tw);
@@ -528,7 +531,7 @@
     for (const b of beads) {
       const c = cardOf(b.el);
       if (!c) continue;
-      const a = Math.min(1, b.age * 4) * Math.min(1, Math.max(0, (b.life - b.age) / 2.2));
+      const a = Math.min(1, b.age * 8) * Math.min(1, Math.max(0, (b.life - b.age) / 2.2));
       if (a <= 0.01) continue;
       const tw = 0.5 + 0.5 * Math.sin(b.age * 1.6 + b.seed);
       ctx.save();
@@ -541,11 +544,15 @@
     for (const s of slides) {
       const c = cardOf(s.el);
       if (!c) continue;
+      const fa = Math.min(1, Math.max(0, s.age / 0.12));
+      if (fa <= 0.01) continue;
       ctx.save();
+      ctx.globalAlpha = fa;
       roundRect(ctx, c.x, c.y, c.w, c.h, c.r);
       ctx.clip();
       drawSlide(s);
       ctx.restore();
+      ctx.globalAlpha = 1;
     }
   }
 

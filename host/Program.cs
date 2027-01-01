@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Net;
 using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -17,6 +18,7 @@ namespace TeleOff
 {
     static class Program
     {
+        public const string AppVersion = "1.0.6";
         public static string BaseDir, DataDir, AppDir, UiDir, EngineDir, VendorDir, BackupDir, IconPath, ExePath;
 
         [STAThread]
@@ -318,10 +320,21 @@ namespace TeleOff
                 case "relaunchAdmin": Reply(rid, RelaunchAdmin()); break;
                 case "reboot": Reply(rid, RebootPc()); break;
                 case "openRestore": try { Process.Start("rstrui.exe"); } catch { } Reply(rid, true); break;
-                case "openFolder":
-                    try { Directory.CreateDirectory(Program.BackupDir); Process.Start("explorer.exe", "\"" + Program.BackupDir + "\""); } catch { }
-                    Reply(rid, true);
-                    break;
+                case "checkUpdate": Task.Run(delegate { Reply(rid, CheckUpdate()); }); break;
+                case "installUpdate":
+                    {
+                        string url = args.ContainsKey("url") ? Convert.ToString(args["url"]) : "";
+                        Task.Run(delegate
+                        {
+                            var ur = InstallUpdate(url);
+                            Reply(rid, ur);
+                            if (ur.ContainsKey("ok") && ur["ok"] is bool && (bool)ur["ok"])
+                            {
+                                try { BeginInvoke(new Action(delegate { Close(); })); } catch { }
+                            }
+                        });
+                        break;
+                    }
                 case "revealPath":
                     {
                         string rp = args.ContainsKey("path") ? Convert.ToString(args["path"]) : "";
@@ -676,6 +689,37 @@ namespace TeleOff
                 }
             }
             catch { }
+            try
+            {
+                var have = new HashSet<string>();
+                foreach (var b in list) have.Add(Convert.ToString(b["id"]));
+                using (var rk = Microsoft.Win32.Registry.LocalMachine.OpenSubKey("SOFTWARE\\TeleOff\\Backups", false))
+                {
+                    if (rk != null)
+                    {
+                        foreach (string name in rk.GetValueNames())
+                        {
+                            if (have.Contains(name)) continue;
+                            string txt = Convert.ToString(rk.GetValue(name));
+                            if (string.IsNullOrEmpty(txt)) continue;
+                            try
+                            {
+                                var b = ser.Deserialize<Dictionary<string, object>>(txt);
+                                if (b == null) continue;
+                                var e = new Dictionary<string, object>();
+                                e["id"] = b.ContainsKey("id") ? b["id"] : name;
+                                e["title"] = b.ContainsKey("title") ? b["title"] : "";
+                                e["appliedAt"] = b.ContainsKey("appliedAt") ? b["appliedAt"] : "";
+                                var arr = b.ContainsKey("entries") ? b["entries"] as ArrayList : null;
+                                e["entries"] = arr != null ? arr.Count : 0;
+                                list.Add(e);
+                            }
+                            catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
             list.Sort(delegate(Dictionary<string, object> a, Dictionary<string, object> b)
             {
                 return string.CompareOrdinal(Convert.ToString(b["appliedAt"]), Convert.ToString(a["appliedAt"]));
@@ -696,11 +740,24 @@ namespace TeleOff
             {
                 if (have.Contains(id)) continue;
                 string f = Path.Combine(Program.BackupDir, id + ".json");
-                if (!File.Exists(f)) continue;
+                string raw = null;
+                try { if (File.Exists(f)) raw = File.ReadAllText(f, Encoding.UTF8).TrimStart('\uFEFF'); } catch { }
+                if (string.IsNullOrEmpty(raw))
+                {
+                    try
+                    {
+                        using (var rk = Microsoft.Win32.Registry.LocalMachine.OpenSubKey("SOFTWARE\\TeleOff\\Backups", false))
+                        {
+                            if (rk != null) raw = Convert.ToString(rk.GetValue(id));
+                        }
+                    }
+                    catch { }
+                }
+                if (string.IsNullOrEmpty(raw)) continue;
                 string title = id;
                 try
                 {
-                    var b = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(f, Encoding.UTF8).TrimStart('\uFEFF'));
+                    var b = ser.Deserialize<Dictionary<string, object>>(raw);
                     if (b != null && b.ContainsKey("title") && b["title"] != null) title = Convert.ToString(b["title"]);
                 }
                 catch { }
@@ -857,12 +914,6 @@ namespace TeleOff
                     job["mode"] = "power-set";
                     job["target"] = req.ContainsKey("target") ? Convert.ToString(req["target"]) : "";
                 }
-                else if (action == "wake-set")
-                {
-                    job["mode"] = "wake-set";
-                    job["device"] = req.ContainsKey("device") ? Convert.ToString(req["device"]) : "";
-                    job["enable"] = req.ContainsKey("enable") && req["enable"] is bool && (bool)req["enable"];
-                }
                 else if (action == "diag")
                 {
                     job["mode"] = "diag";
@@ -929,6 +980,127 @@ namespace TeleOff
             rd["error"] = error;
             rd["events"] = evList;
             Reply(rid, rd);
+        }
+
+        Dictionary<string, object> CheckUpdate()
+        {
+            var d = new Dictionary<string, object>();
+            d["ok"] = false;
+            d["current"] = Program.AppVersion;
+            try
+            {
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                var req = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/rakl67/TeleOff/releases/latest");
+                req.UserAgent = "TeleOff/" + Program.AppVersion;
+                req.Accept = "application/vnd.github+json";
+                req.Timeout = 8000;
+                req.ReadWriteTimeout = 8000;
+                string txt;
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    txt = sr.ReadToEnd();
+                var rel = ser.Deserialize<Dictionary<string, object>>(txt);
+                if (rel == null) return d;
+                string tag = rel.ContainsKey("tag_name") ? Convert.ToString(rel["tag_name"]) : "";
+                string latest = tag.TrimStart('v', 'V');
+                if (latest.Length == 0) return d;
+                string dl = "", html = rel.ContainsKey("html_url") ? Convert.ToString(rel["html_url"]) : "";
+                long size = 0;
+                var assets = rel.ContainsKey("assets") ? rel["assets"] as ArrayList : null;
+                if (assets != null)
+                {
+                    foreach (object ao in assets)
+                    {
+                        var a = ao as Dictionary<string, object>;
+                        if (a == null) continue;
+                        string nm = a.ContainsKey("name") ? Convert.ToString(a["name"]) : "";
+                        if (!string.Equals(nm, "TeleOff.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                        dl = a.ContainsKey("browser_download_url") ? Convert.ToString(a["browser_download_url"]) : "";
+                        if (a.ContainsKey("size")) { try { size = Convert.ToInt64(a["size"]); } catch { } }
+                        break;
+                    }
+                }
+                d["ok"] = true;
+                d["latest"] = latest;
+                d["tag"] = tag;
+                d["url"] = html;
+                d["downloadUrl"] = dl;
+                d["size"] = size;
+                d["hasUpdate"] = CompareVersion(latest, Program.AppVersion) > 0;
+                d["notes"] = rel.ContainsKey("body") ? Convert.ToString(rel["body"]) : "";
+                d["publishedAt"] = rel.ContainsKey("published_at") ? Convert.ToString(rel["published_at"]) : "";
+            }
+            catch (Exception ex) { d["error"] = ex.Message; }
+            return d;
+        }
+
+        static int CompareVersion(string a, string b)
+        {
+            string[] pa = (a ?? "").Split('-')[0].Split('.');
+            string[] pb = (b ?? "").Split('-')[0].Split('.');
+            int n = Math.Max(pa.Length, pb.Length);
+            for (int i = 0; i < n; i++)
+            {
+                int x = 0, y = 0;
+                if (i < pa.Length) int.TryParse(pa[i], out x);
+                if (i < pb.Length) int.TryParse(pb[i], out y);
+                if (x != y) return x < y ? -1 : 1;
+            }
+            return 0;
+        }
+
+        static string PsQuote(string s)
+        {
+            return "'" + (s ?? "").Replace("'", "''") + "'";
+        }
+
+        Dictionary<string, object> InstallUpdate(string url)
+        {
+            var d = new Dictionary<string, object>();
+            d["ok"] = false;
+            try
+            {
+                if (string.IsNullOrWhiteSpace(url) || !url.StartsWith("https://")) { d["error"] = "Неверная ссылка на обновление"; return d; }
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                string tmpDir = Path.Combine(Path.GetTempPath(), "TeleOffUpdate");
+                Directory.CreateDirectory(tmpDir);
+                string newExe = Path.Combine(tmpDir, "TeleOff-new.exe");
+                try { if (File.Exists(newExe)) File.Delete(newExe); } catch { }
+                var req = (HttpWebRequest)WebRequest.Create(url);
+                req.UserAgent = "TeleOff/" + Program.AppVersion;
+                req.Timeout = 30000;
+                req.ReadWriteTimeout = 30000;
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var rs = resp.GetResponseStream())
+                using (var fs = File.Create(newExe))
+                    rs.CopyTo(fs);
+                long len = new FileInfo(newExe).Length;
+                if (len < 200000) { d["error"] = "Файл обновления скачался не полностью"; return d; }
+                string oldExe = Program.ExePath;
+                string ps1 = Path.Combine(tmpDir, "update.ps1");
+                int pid = Process.GetCurrentProcess().Id;
+                string script =
+                    "$ErrorActionPreference = 'SilentlyContinue'\r\n" +
+                    "Wait-Process -Id " + pid + " -Timeout 40\r\n" +
+                    "Start-Sleep -Milliseconds 600\r\n" +
+                    "$old = " + PsQuote(oldExe) + "\r\n" +
+                    "$new = " + PsQuote(newExe) + "\r\n" +
+                    "for ($i = 0; $i -lt 40; $i++) {\r\n" +
+                    "  try { Copy-Item -LiteralPath $new -Destination $old -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 }\r\n" +
+                    "}\r\n" +
+                    "if (Test-Path -LiteralPath $old) { Start-Process -FilePath $old }\r\n" +
+                    "Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue\r\n" +
+                    "Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n";
+                File.WriteAllText(ps1, script, new UTF8Encoding(true));
+                var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + ps1 + "\"");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                Process.Start(psi);
+                d["ok"] = true;
+                d["size"] = len;
+            }
+            catch (Exception ex) { d["error"] = ex.Message; }
+            return d;
         }
 
         bool RevealPath(string path)

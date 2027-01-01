@@ -62,6 +62,9 @@ const S = {
   gpu: { vendor: 'unknown', names: [] },
   bootTime: 0,
   backupAt: new Map(),
+  update: null,
+  updateDismissed: '',
+  updating: false,
 };
 
 const G = { target: 0, shown: 0, angle: -90, activity: 0, running: false };
@@ -98,6 +101,7 @@ async function init() {
   bindGlobalEvents();
   render();
   requestAnimationFrame(gaugeLoop);
+  checkForUpdate();
   if (S.backups.length) {
     silentScan().then(() => { refreshReverted(); if (S.view.name === 'home') render(); }).catch(() => {});
   }
@@ -268,6 +272,8 @@ function renderHome(anim) {
       </div>
     </div>
 
+    ${S.update && S.update.hasUpdate && S.updateDismissed !== S.update.latest ? updateBannerHtml() : ''}
+
     ${S.reverted && S.reverted.length ? `<div class="revert-alert glass glass--lite">
       <div class="ra-ico">${I.warn}</div>
       <div class="ra-text"><b>Windows вернула настройки: ${S.reverted.length}</b><span>После обновления Windows снова включила то, что выключал TeleOff.</span></div>
@@ -351,8 +357,8 @@ function renderSection(secId, anim) {
     const verTag = known && st.verified === true ? '<span class="tag verified">подтверждено</span>' : (known && st.verified === false ? '<span class="tag vfail">не подтвердилось</span>' : '');
     const reboot = needsReboot(it, st);
     const open = S.open.has(it.id);
-    const canToggle = known && !S.running && (on ? true : backed);
-    const titleAttr = !known ? 'Сначала запустите сканирование на главной' : (on ? (opt ? 'Оптимизировать' : (builtin ? 'Удалить приложение' : 'Выключить')) : (backed ? 'Вернуть как было' : (opt ? 'Уже оптимизировано' : (builtin ? 'Уже удалено' : 'Выключено не TeleOff — менять нечего'))));
+    const canToggle = known && !S.running && !builtin && (on || st.state === 'off');
+    const titleAttr = !known ? 'Сначала запустите сканирование на главной' : (on ? (opt ? 'Оптимизировать' : 'Выключить') : (backed ? 'Вернуть как было' : 'Включить обратно'));
 
     let tag = '<span class="tag">не проверено</span>';
     if (known) {
@@ -371,16 +377,17 @@ function renderSection(secId, anim) {
 
     return `<div class="item glass glass--lite ${on ? 'is-on' : ''}">
       <div class="item-row">
-        <label class="switch" title="${titleAttr}">
+        ${builtin ? `<span class="item-appico">${I.trash}</span>` : `<label class="switch" title="${titleAttr}">
           <input type="checkbox" data-toggle="${it.id}" ${on ? 'checked' : ''} ${canToggle ? '' : 'disabled'}>
           <span class="tr"></span>
-        </label>
+        </label>`}
         <div class="item-body">
           <div class="item-title">${esc(it.title)}</div>
           <div class="item-what">${esc(it.what)}</div>
           ${it.stops ? `<div class="item-stops"><span>Что изменится:</span>${esc(it.stops)}</div>` : ''}
         </div>
         <div class="item-tags">${risk}${tag}${reboot ? '<span class="tag reboot" title="Изменение заработает после перезагрузки Windows">нужна перезагрузка</span>' : ''}${verTag}</div>
+        ${builtin ? `<button class="btn btn-ghost btn-sm del-app" data-del-app="${it.id}" ${(!on || S.running) ? 'disabled' : ''} title="${on ? 'Удалить приложение с компьютера насовсем' : (known ? 'Приложение уже удалено' : 'Сначала запустите сканирование')}">${I.trash}${on ? 'Удалить' : (known ? 'Удалено' : 'Удалить')}</button>` : ''}
       </div>
       <div style="display:flex;align-items:center;justify-content:space-between;margin-top:${open ? '0' : '8px'}">
         <button class="toggle-more ${open ? 'open' : ''}" data-more="${it.id}">${open ? 'Скрыть' : 'Что проверяется'} (${it.checks}) ${I.chevron}</button>
@@ -466,9 +473,6 @@ function renderRollback(anim) {
           <div class="rb-ttl"><b>Быстрый откат</b><span>${bakNote}</span></div>
         </div>
         <div class="rb-list">${bakHtml}</div>
-        <div class="rb-foot">
-          <button class="btn btn-ghost btn-sm" data-act="open-folder">${I.folder}Открыть папку с копиями</button>
-        </div>
       </section>
       <section class="panel glass glass--lite rb-card">
         <div class="rb-head">
@@ -488,6 +492,90 @@ function renderRollback(anim) {
 }
 
 I.window = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M3.5 9h17"/></svg>';
+
+function updateBannerHtml() {
+  const u = S.update;
+  return `<div class="revert-alert update-alert glass glass--lite">
+    <div class="ra-ico">${I.restart}</div>
+    <div class="ra-text"><b>Доступна новая версия TeleOff ${esc(u.latest)}</b><span>Сейчас установлена ${esc(u.current)}. Скачайте обновление — настройки и откаты сохранятся.</span></div>
+    <button class="btn btn-ghost btn-sm" data-u="later">Позже</button>
+    <button class="btn btn-primary btn-sm" data-u="download">${I.restart}Скачать</button>
+  </div>`;
+}
+
+function updateNotesShort(s) {
+  const lines = String(s || '').replace(/\r/g, '').split('\n').map((x) => x.replace(/^[#*\-\s]+/, '').trim()).filter((x) => x && !/^sha-?256/i.test(x));
+  const t = lines.slice(0, 3).join(' · ');
+  return t.length > 240 ? t.slice(0, 239) + '…' : (t || 'Улучшения и исправления.');
+}
+
+function showUpdateModal() {
+  const u = S.update;
+  if (!u) return;
+  openModal(`<div class="dialog glass">
+    <div class="dialog-ico">${I.restart}</div>
+    <h2>Вышла новая версия TeleOff ${esc(u.latest)}</h2>
+    <p>У вас версия ${esc(u.current)}. Новое обновление заменит старый файл, а настройки и точки отката сохранятся.</p>
+    <div class="dialog-box">
+      <div class="ci"><b>Что нового</b><span>${esc(updateNotesShort(u.notes))}</span></div>
+      <div class="ci"><b>Скачать</b><span>TeleOff загрузит новый файл с GitHub и перезапустится сам.</span></div>
+    </div>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost" data-u="later">Позже</button>
+      <button class="btn btn-primary" data-u="download">${I.restart}Скачать</button>
+    </div>
+  </div>`, () => true, { strict: true });
+}
+
+function dismissUpdate() {
+  const u = S.update;
+  if (u) {
+    try { localStorage.setItem('teleoff_update_skip', u.latest); } catch (e) { }
+    S.updateDismissed = u.latest;
+  }
+  closeModal();
+  if (S.view.name === 'home') render();
+}
+
+async function checkForUpdate() {
+  let r = null;
+  try { r = await window.teleoff.checkUpdate(); } catch (e) { return; }
+  if (!r || !r.ok || !r.hasUpdate || !r.downloadUrl) return;
+  S.update = r;
+  try { S.updateDismissed = localStorage.getItem('teleoff_update_skip') || ''; } catch (e) { S.updateDismissed = ''; }
+  if (S.updateDismissed !== r.latest) showUpdateModal();
+  if (S.view.name === 'home') render();
+}
+
+async function startUpdate() {
+  const u = S.update;
+  if (!u || !u.downloadUrl || S.updating) return;
+  S.updating = true;
+  openModal(`<div class="dialog glass">
+    <div class="dialog-ico">${I.restart}</div>
+    <h2>Скачиваю обновление ${esc(u.latest)}</h2>
+    <p>Файл скачается и заменит текущую версию. TeleOff перезапустится сам. Настройки и откаты останутся на месте.</p>
+    <div class="dialog-actions"><button class="btn btn-primary" disabled><span class="spinner"></span>Скачиваю…</button></div>
+  </div>`, () => true, { strict: true });
+  let r = null;
+  try { r = await window.teleoff.installUpdate(u.downloadUrl); } catch (e) { r = { ok: false, error: String(e) }; }
+  S.updating = false;
+  if (r && r.ok) {
+    openModal(`<div class="dialog glass">
+      <div class="dialog-ico">${I.check}</div>
+      <h2>Обновление скачано</h2>
+      <p>TeleOff сейчас закроется и откроется уже новой версии ${esc(u.latest)}. Настройки и откаты сохранены.</p>
+    </div>`, () => true, { strict: true });
+  } else {
+    openModal(`<div class="dialog glass">
+      <div class="dialog-ico warn">${I.warn}</div>
+      <h2>Не получилось обновить</h2>
+      <p>${esc((r && r.error) || 'Не удалось скачать обновление')}</p>
+      <p>Можно скачать новую версию вручную со страницы релиза на GitHub.</p>
+      <div class="dialog-actions"><button class="btn btn-ghost" data-c="cancel">Закрыть</button></div>
+    </div>`, () => true, { strict: true });
+  }
+}
 
 function junkHeroText() {
   if (J.status === 'scanning') return { cap: 'считаю мусор', eyebrow: 'Идёт поиск мусора' };
@@ -1701,8 +1789,8 @@ function bindGlobalEvents() {
       render();
       $('#main').scrollTop = 0;
       if (v === 'junk' && (!J.loaded || (!J.cats.length && J.status === 'idle'))) loadJunk();
-      if (v === 'startup') enterStartup();
-      if (v === 'hardware') enterHw();
+      if (v === 'startup' && !ST.loaded) enterStartup();
+      if (v === 'hardware' && !HW.loaded) enterHw();
       return;
     }
     const act = e.target.closest('[data-act]');
@@ -1714,6 +1802,8 @@ function bindGlobalEvents() {
       renderSection(S.view.id);
       return;
     }
+    const delApp = e.target.closest('[data-del-app]');
+    if (delApp) { deleteBuiltinApp(delApp.dataset.delApp); return; }
     const rev = e.target.closest('[data-revert-one]');
     if (rev) { revertOne(rev.dataset.revertOne); return; }
     const delPt = e.target.closest('[data-delete-point]');
@@ -1740,6 +1830,11 @@ function bindGlobalEvents() {
       if (gbtn.disabled) return;
       if (modalActionHandler) modalActionHandler(gbtn.dataset.g);
       return;
+    }
+    const ubtn = e.target.closest('[data-u]');
+    if (ubtn) {
+      if (ubtn.dataset.u === 'download') { startUpdate(); return; }
+      if (ubtn.dataset.u === 'later') { dismissUpdate(); return; }
     }
   });
 
@@ -1769,7 +1864,7 @@ function bindGlobalEvents() {
 }
 
 async function onAction(act, el) {
-  if (S.running && act !== 'open-folder' && act !== 'open-restore') return;
+  if (S.running && act !== 'open-restore') return;
   switch (act) {
     case 'scan':
       runSequence([{ action: 'scan' }], { toast: () => 'Проверка завершена' });
@@ -1915,9 +2010,6 @@ async function onAction(act, el) {
     case 'open-restore':
       window.teleoff.openRestore();
       break;
-    case 'open-folder':
-      window.teleoff.openFolder();
-      break;
   }
 }
 
@@ -1956,7 +2048,6 @@ async function onToggle(id, checked) {
   const st = S.status[id];
   if (!it || !st || S.running) { render(); return; }
   if (checked) {
-    if (!st.backedUp) { toast('Это значение выключено не TeleOff — менять его нужно вручную'); render(); return; }
     if (!(await requireAdmin())) { render(); return; }
     runSequence([{ action: 'revert', ids: [id] }], { returnView: S.view, summary: true, toast: (ok) => ok ? 'Пункт снова включён' : 'Завершено с ошибками' });
   } else {
@@ -1965,6 +2056,14 @@ async function onToggle(id, checked) {
     if (!(await ensureGate())) { render(); return; }
     runSequence([{ action: 'apply', ids: [id] }], { returnView: S.view, summary: true, toast: (ok) => ok ? 'Пункт выключен' : 'Завершено с ошибками' });
   }
+}
+
+async function deleteBuiltinApp(id) {
+  if (S.running) return;
+  if (!(await requireAdmin())) return;
+  if (!(await confirmDisable([id]))) return;
+  if (!(await ensureGate())) return;
+  runSequence([{ action: 'apply', ids: [id] }], { returnView: S.view, summary: true, toast: (ok) => ok ? 'Приложение удалено' : 'Завершено с ошибками' });
 }
 
 async function loadPoints(force) {
