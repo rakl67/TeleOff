@@ -43,6 +43,7 @@
       return function () { var i = listeners.indexOf(cb); if (i >= 0) listeners.splice(i, 1); };
     },
     relaunchAdmin: function () { return call('relaunchAdmin'); },
+    reboot: function () { return call('reboot'); },
     openRestore: function () { return call('openRestore'); },
     openFolder: function () { return call('openFolder'); },
     win: function (a) { return call('win', { a: a }); },

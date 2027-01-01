@@ -327,6 +327,7 @@ namespace TeleOff
                 case "ping": Task.Run(delegate { Reply(rid, RunPing()); }); break;
                 case "run": { object req = args.ContainsKey("req") ? args["req"] : null; Task.Run(delegate { RunJob(req, rid); }); break; }
                 case "relaunchAdmin": Reply(rid, RelaunchAdmin()); break;
+                case "reboot": Reply(rid, RebootPc()); break;
                 case "openRestore": try { Process.Start("rstrui.exe"); } catch { } Reply(rid, true); break;
                 case "openFolder":
                     try { Directory.CreateDirectory(Program.BackupDir); Process.Start("explorer.exe", "\"" + Program.BackupDir + "\""); } catch { }
@@ -817,6 +818,13 @@ namespace TeleOff
                 }
                 else if (action == "junk-scan") { job["mode"] = "junk-scan"; job["backupDir"] = Program.BackupDir; }
                 else if (action == "junk-clean") { job["mode"] = "junk-clean"; job["backupDir"] = Program.BackupDir; }
+                else if (action == "mem-info") { job["mode"] = "mem-info"; job["backupDir"] = Program.BackupDir; }
+                else if (action == "pagefile-set") { job["mode"] = "pagefile-set"; job["backupDir"] = Program.BackupDir; }
+                else if (action == "diag")
+                {
+                    job["mode"] = "diag";
+                    job["tool"] = req.ContainsKey("tool") ? Convert.ToString(req["tool"]) : "";
+                }
                 else { Reply(rid, ResultDict(false, "неизвестное действие")); return; }
 
                 tmp = Path.Combine(Path.GetTempPath(), "teleoff-job-" + Process.GetCurrentProcess().Id + "-" + DateTime.Now.Ticks + ".json");
@@ -878,6 +886,19 @@ namespace TeleOff
             rd["error"] = error;
             rd["events"] = evList;
             Reply(rid, rd);
+        }
+
+        Dictionary<string, object> RebootPc()
+        {
+            try
+            {
+                var psi = new ProcessStartInfo("shutdown.exe", "/r /t 3 /d p:4:1");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                Process.Start(psi);
+                return ResultDict(true, null);
+            }
+            catch (Exception ex) { return ResultDict(false, ex.Message); }
         }
 
         Dictionary<string, object> RelaunchAdmin()

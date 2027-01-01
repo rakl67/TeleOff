@@ -21,9 +21,11 @@ const I = {
   bolt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5 4.5 13.5H11L10 21.5l8.5-11H12l1-8Z"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 13h9l1-13"/><path d="M10 11v6M14 11v6"/></svg>',
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+  drive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="6" width="17" height="12" rx="2.5"/><path d="M6.5 15h4"/><circle cx="17" cy="15" r=".9" fill="currentColor"/></svg>',
+  wrench: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6.5a4 4 0 0 0 5 5l-8 8a2.1 2.1 0 0 1-3-3l8-8Z"/><path d="m13.6 7.4-2.2-2.2"/></svg>',
   rocket: '<svg viewBox="0 0 48 48" fill="none"><defs><linearGradient id="rkGrad" x1="14" y1="6" x2="36" y2="40" gradientUnits="userSpaceOnUse"><stop stop-color="#f0e8ff"/><stop offset=".5" stop-color="#a78bfa"/><stop offset="1" stop-color="#6a4af6"/></linearGradient></defs><path d="M24 4c7.2 4.4 11 11.2 11 19.6 0 5.3-2.1 9.9-5.2 13.2L24 42l-5.8-5.2C15.1 33.5 13 28.9 13 23.6 13 15.2 16.8 8.4 24 4Z" fill="url(#rkGrad)" stroke="#fff" stroke-opacity=".55" stroke-width="1.2"/><circle cx="24" cy="20.5" r="4.4" fill="#191037" stroke="#e9ddff" stroke-width="1.7"/><path d="M18.8 33.6 13 39.5l1.4-8.1M29.2 33.6 35 39.5l-1.4-8.1" fill="#7c5cff" stroke="#e9ddff" stroke-opacity=".7" stroke-width="1"/><path d="M24 42.5c-2.4 0-4.3-1.6-4.3-3.6h8.6c0 2-1.9 3.6-4.3 3.6Z" fill="#ffcf8a"/></svg>',
 };
-const SEC_ICON = { telemetry: I.pulse, ads: I.megaphone, privacy: I.eye, network: I.globe, apps: I.box, optimize: I.bolt, home: I.home, rollback: I.undo };
+const SEC_ICON = { telemetry: I.pulse, ads: I.megaphone, privacy: I.eye, network: I.globe, memory: I.drive, apps: I.box, optimize: I.bolt, home: I.home, rollback: I.undo, diag: I.wrench };
 
 /* ───────────────────────── состояние ───────────────────────── */
 const S = {
@@ -104,12 +106,14 @@ async function init() {
 
 /* ───────────────────────── расчёты ───────────────────────── */
 const STATE_LABEL = { on: 'включено', off: 'уже выключено', absent: 'не найдено в системе' };
-const STAGE_SHORT = { telemetry: 'Телеметрия', ads: 'Реклама', privacy: 'Приватность', network: 'Сеть', apps: 'Программы', optimize: 'Оптимизация' };
+const STAGE_SHORT = { telemetry: 'Телеметрия', ads: 'Реклама', privacy: 'Приватность', network: 'Сеть', memory: 'Память и диск', apps: 'Программы', optimize: 'Оптимизация' };
 const OPT_SEC = 'optimize';
+const MEM_SEC = 'memory';
 const isOpt = (it) => it.section === OPT_SEC;
-const mainItems = () => S.items.filter((i) => !isOpt(i));
+const isTune = (it) => it.section === OPT_SEC || it.section === MEM_SEC;
+const mainItems = () => S.items.filter((i) => i.section !== OPT_SEC && i.section !== MEM_SEC);
 const optItems = () => S.items.filter(isOpt);
-const stateLabel = (it, state) => (it && isOpt(it)
+const stateLabel = (it, state) => (it && isTune(it)
   ? (state === 'on' ? 'можно улучшить' : (state === 'off' ? 'уже оптимизировано' : STATE_LABEL[state] || state))
   : (STATE_LABEL[state] || state));
 
@@ -141,6 +145,7 @@ function render() {
   else if (v.name === 'section') renderSection(v.id, anim);
   else if (v.name === 'junk') renderJunk(anim);
   else if (v.name === 'ping') renderPing(anim);
+  else if (v.name === 'diag') renderDiag(anim);
   else renderRollback(anim);
 }
 
@@ -156,6 +161,7 @@ function renderSidebar() {
   html += `<button class="nav-item ${S.view.name === 'home' ? 'active' : ''}" data-nav="home"><span class="ico">${I.home}</span>Главная</button>`;
   html += `<button class="nav-item nav-junk ${S.view.name === 'junk' ? 'active' : ''}" data-nav="junk"><span class="ico">${I.trash}</span>Чистка мусора${J.total > 0 ? `<span class="cnt warn">${esc(fmtSizeShort(J.total))}</span>` : ''}</button>`;
   html += `<button class="nav-item ${S.view.name === 'ping' ? 'active' : ''}" data-nav="ping"><span class="ico">${I.pulse}</span>Проверка задержки</button>`;
+  html += `<button class="nav-item ${S.view.name === 'diag' ? 'active' : ''}" data-nav="diag"><span class="ico">${I.wrench}</span>Диагностика</button>`;
   html += '<div class="nav-label">Разделы</div>';
   for (const sec of S.sections) {
     const k = counts(itemsOf(sec.id).map((i) => i.id));
@@ -333,7 +339,7 @@ function renderHome(anim) {
 function renderSection(secId, anim) {
   const sec = S.sections.find((s) => s.id === secId);
   if (!sec) { S.view = { name: 'home' }; renderHome(true); return; }
-  const opt = secId === OPT_SEC;
+  const opt = secId === OPT_SEC || secId === MEM_SEC;
   const list = itemsOf(secId);
   const c = counts(list.map((i) => i.id));
 
@@ -409,8 +415,10 @@ function renderSection(secId, anim) {
         <button class="btn btn-ghost btn-sm" data-act="sec-revert" data-sec="${sec.id}" ${(!c.backedUp || S.running) ? 'disabled' : ''}>${I.undo}Вернуть в разделе</button>
       </div>
     </div>
+    ${secId === MEM_SEC ? memoryPanelHtml() : ''}
     <div class="items${anim ? ' anim' : ''}">${cards}</div>
   </div>`;
+  if (secId === MEM_SEC) ensureMem();
 }
 
 function renderRollback(anim) {
@@ -1180,7 +1188,7 @@ async function runSequence(steps, opts = {}) {
     S.stage = 'Проверяю результат…';
     S.phaseBase = 0.96; S.phaseWeight = 0.04; S.phaseDone = 0; S.phaseTotal = 1;
     const verify = await verifyAfter(lastP.action, ids);
-    S.compare = { action: lastP.action, before: beforeSnap, after: snapCounts(), verify, opt: lastP.ids ? lastP.ids.every((id) => { const it = S.byId.get(id); return it && isOpt(it); }) : false };
+    S.compare = { action: lastP.action, before: beforeSnap, after: snapCounts(), verify, opt: lastP.ids ? lastP.ids.every((id) => { const it = S.byId.get(id); return it && isTune(it); }) : false };
     const total = verify.total || ids.length;
     if (verify.fail.length) pushLog(`Проверка: подтверждено ${verify.ok} из ${total}, не подтвердилось ${verify.fail.length}`, 'warn');
     else pushLog(`Проверка подтвердила изменения: ${verify.ok} из ${total}`, 'ok');
@@ -1291,7 +1299,7 @@ function handleEvent(ev, phase) {
       }
       if (!S.silent) {
         const itS = S.byId.get(ev.id);
-        const optIt = itS && isOpt(itS);
+        const optIt = itS && isTune(itS);
         if (phase.action === 'scan') S.stage = `Проверяю: ${ev.title}`;
         else if (phase.action === 'apply') S.stage = `${optIt ? 'Применяю' : 'Выключаю'}: ${ev.title}`;
         else S.stage = `Возвращаю: ${ev.title}`;
@@ -1333,7 +1341,7 @@ function handleEvent(ev, phase) {
           if (ev.changed > 0) {
             const prev = S.status[ev.id] || { checks: [] };
             S.status[ev.id] = { state: 'off', backedUp: true, checks: (prev.checks || []).map((c) => ({ ...c, state: 'off' })) };
-            pushLog(`${it && isOpt(it) ? 'оптимизировано' : 'выключено'}: ${title} (${ev.changed} ${plural(ev.changed, 'значение', 'значения', 'значений')})`, 'ok');
+            pushLog(`${it && isTune(it) ? 'оптимизировано' : 'выключено'}: ${title} (${ev.changed} ${plural(ev.changed, 'значение', 'значения', 'значений')})`, 'ok');
           } else if (ev.failed > 0) {
             pushLog(`не всё получилось: ${title}`, 'err');
           }
@@ -1388,7 +1396,7 @@ function confirmDisable(ids) {
   const list = ids.map((id) => S.byId.get(id)).filter(Boolean);
   if (!list.length) return Promise.resolve(false);
   const n = list.length;
-  const opt = list.every(isOpt);
+  const opt = list.every(isTune);
   return new Promise((resolve) => {
     openModal(`<div class="dialog glass">
       <div class="dialog-ico">${opt ? I.bolt : I.power}</div>
@@ -1445,16 +1453,23 @@ function showSummary(cmp) {
   }
   const rebootList = isApply ? S.items.filter((it) => needsReboot(it, S.status[it.id])) : [];
   const rebootHtml = rebootList.length
-    ? `<div class="cmp-ver warn">Этим изменениям нужна перезагрузка Windows: ${rebootList.length} ${plural(rebootList.length, 'пункт', 'пункта', 'пунктов')}. В разделе у них будет бейдж «нужна перезагрузка».</div>`
+    ? `<div class="cmp-ver warn">Этим изменениям нужна перезагрузка Windows: ${rebootList.length} ${plural(rebootList.length, 'пункт', 'пункта', 'пунктов')}. Перезагрузите компьютер сейчас или нажмите «Позже» — тогда изменения заработают после перезагрузки.</div>`
     : '';
+  const actions = rebootList.length
+    ? `<button class="btn btn-ghost" data-c="later">Позже</button><button class="btn btn-primary" data-c="reboot">${I.restart}Перезагрузить сейчас</button>`
+    : '<button class="btn btn-primary" data-c="ok">Понятно</button>';
   openModal(`<div class="dialog glass">
     <div class="dialog-ico">${isOptApply ? I.bolt : (isApply ? I.power : I.undo)}</div>
     <h2>${isOptApply ? 'Оптимизировано — что изменилось' : (isApply ? 'Выключено — что изменилось' : 'Возвращено как было')}</h2>
     <p>${isApply ? 'Сколько включённых параметров, служб и задач осталось в системе после изменения:' : 'Система вернулась к сохранённым значениям. Сколько параметров, служб и задач сейчас включено:'}</p>
     <div class="dialog-box cmp-list">${rows}</div>
     ${vHtml}${rebootHtml}
-    <div class="dialog-actions"><button class="btn btn-primary" data-c="ok">Понятно</button></div>
-  </div>`, () => true);
+    <div class="dialog-actions">${actions}</div>
+  </div>`, (act) => {
+    if (act === 'reboot') { rebootNow(); return true; }
+    if (act === 'later') { toast('Перезагрузите компьютер позже — изменения заработают после перезагрузки'); return true; }
+    return true;
+  });
 }
 
 /* ───────────────────────── точка восстановления ───────────────────────── */
@@ -1642,6 +1657,7 @@ function bindGlobalEvents() {
       if (v === 'home') S.view = { name: 'home' };
       else if (v === 'junk') S.view = { name: 'junk' };
       else if (v === 'ping') { S.view = { name: 'ping' }; enterPing(); }
+      else if (v === 'diag') { S.view = { name: 'diag' }; }
       else if (v === 'rollback') { S.view = { name: 'rollback' }; loadPoints(); }
       else if (v.startsWith('sec:')) S.view = { name: 'section', id: v.slice(4) };
       render();
@@ -1815,6 +1831,18 @@ async function onAction(act, el) {
       break;
     case 'ping-dns-one':
       applyDns(el.dataset.id, false);
+      break;
+    case 'mem-pf-set':
+      memSetPagefile();
+      break;
+    case 'mem-pf-revert':
+      memRevertPagefile();
+      break;
+    case 'mem-chkdsk':
+      runDiagTool('chkdsk');
+      break;
+    case 'diag-run':
+      runDiagTool(el.dataset.tool);
       break;
     case 'junk-scan':
       loadJunk(true);

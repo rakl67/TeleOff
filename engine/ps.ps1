@@ -134,6 +134,7 @@ function Check-Label($c) {
     if ($c.type -eq 'dns') { return 'DNS-серверы и DNS-кэш' }
     if ($c.type -eq 'reserved') { return 'Зарезервированное хранилище Windows' }
     if ($c.type -eq 'lastaccess') { return 'NTFS → запись времени последнего доступа' }
+    if ($c.type -eq 'trim') { return 'SSD → TRIM (DisableDeleteNotify)' }
     if ($c.type -eq 'tcp_lowlat') { return 'TCP → TcpAckFrequency и TCPNoDelay' }
     if ($c.type -eq 'boot') { return 'BCD → меню загрузки и анимация загрузки' }
     return "$($c.type)"
@@ -829,6 +830,116 @@ function Set-LastAccess([int]$v) {
     if ($LASTEXITCODE -ne 0) { throw "fsutil завершился с кодом $LASTEXITCODE" }
 }
 
+# ───── TRIM, файл подкачки, память, диагностика ─────
+$script:TrimState = $null
+function Get-TrimState {
+    if ($null -ne $script:TrimState) { return $script:TrimState }
+    $v = -1
+    try {
+        $txt = (@(& fsutil.exe behavior query DisableDeleteNotify 2>&1 | ForEach-Object { [string]$_ }) -join "`n")
+        if ($txt -match '(?im)^\s*NTFS\s+DisableDeleteNotify\s*=\s*(\d)') { $v = [int]$Matches[1] }
+    } catch { }
+    $script:TrimState = $v
+    return $v
+}
+
+function Get-PagingFiles {
+    $r = @{ existed = $false; lines = @() }
+    try {
+        $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management', $false)
+        if ($null -eq $k) { return $r }
+        try {
+            $v = $k.GetValue('PagingFiles', $null)
+            if ($null -ne $v) {
+                $r.existed = $true
+                if ($v -is [string[]]) { $r.lines = @($v) }
+                elseif ($v -is [array]) { $r.lines = @($v | ForEach-Object { [string]$_ }) }
+                else { $r.lines = @([string]$v) }
+            }
+        } finally { $k.Close() }
+    } catch { }
+    return $r
+}
+
+function Set-PagingFiles($lines) {
+    $k = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management')
+    try { $k.SetValue('PagingFiles', [string[]]@($lines), [Microsoft.Win32.RegistryValueKind]::MultiString) } finally { $k.Close() }
+}
+
+function Remove-PagingFiles {
+    $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management', $true)
+    if ($null -eq $k) { return }
+    try { $k.DeleteValue('PagingFiles', $false) } catch { } finally { $k.Close() }
+}
+
+function Get-RamGB {
+    try { return [Math]::Round([double](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB, 1) } catch { return 0 }
+}
+
+# Совет для игр и тяжёлых программ: мало ОЗУ — подкачка больше, много ОЗУ — 16 ГБ с запасом.
+# Огромные файлы (60–100 ГБ) не нужны: они только зря занимают диск.
+function Get-RecPageMB([double]$ramGB) {
+    if ($ramGB -le 4) { return 8192 }
+    if ($ramGB -le 8) { return 12288 }
+    return 16384
+}
+
+function Get-Native([string]$exe, [string]$argLine) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $psi.Arguments = $argLine
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo = $psi
+    [void]$p.Start()
+    $se = $p.StandardError.ReadToEndAsync()
+    # Разные системные утилиты пишут по-разному: одни в кодовой странице консоли (866),
+    # другие в ANSI (1251). Читаем сырые байты и выбираем наиболее правдоподобную кодировку.
+    $raw = New-Object System.IO.MemoryStream
+    try {
+        $st = $p.StandardOutput.BaseStream
+        $buf = New-Object byte[] 8192
+        while (($n = $st.Read($buf, 0, $buf.Length)) -gt 0) { $raw.Write($buf, 0, $n) }
+    } catch { }
+    if (-not $p.WaitForExit(1800000)) { try { $p.Kill() } catch { } }
+    $bytes = $raw.ToArray()
+    $txt = ''
+    $bestScore = -1
+    foreach ($encName in @('utf-8', 'cp866', 'windows-1251')) {
+        try {
+            $s = [Text.Encoding]::GetEncoding($encName).GetString($bytes)
+            $score = 0
+            foreach ($ch in $s.ToCharArray()) {
+                $c = [int]$ch
+                if ($c -eq 32 -or $c -eq 9 -or $c -eq 13 -or $c -eq 10) { $score += 1 }
+                elseif ($c -ge 0x0410 -and $c -le 0x044F) { $score += 3; if ('оеаинтсрвлкмдпуяыьгзбчйхжшюцщэфъё'.IndexOf($ch) -ge 0) { $score += 2 } }
+                elseif ($c -ge 33 -and $c -le 126) { $score += 1 }
+                elseif ($c -eq 0xFFFD) { $score -= 6 }
+                else { $score -= 3 }
+            }
+            if ($score -gt $bestScore) { $bestScore = $score; $txt = $s }
+        } catch { }
+    }
+    try { $et = [string]$se.Result; if ($et.Trim().Length -gt 0) { $txt += "`n" + $et } } catch { }
+    $code = -1
+    try { $code = $p.ExitCode } catch { }
+    $p.Dispose()
+    return @{ code = $code; out = $txt }
+}
+
+function Get-TailLines([string]$txt, [int]$n) {
+    $out = @()
+    foreach ($ln in ($txt -split "`r?`n")) {
+        $s = $ln.Trim()
+        if ($s.Length -gt 0) { $out += $s }
+    }
+    if ($out.Count -le $n) { return @($out) }
+    return @($out[($out.Count - $n)..($out.Count - 1)])
+}
+
 function Get-TcpIfKeys {
     $out = @()
     $base = 'SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces'
@@ -950,6 +1061,12 @@ function Get-CheckState($c) {
         $v = Get-LastAccess
         if ($v -lt 0) { return 'absent' }
         if ($v -eq 1) { return 'off' }
+        return 'on'
+    }
+    if ($c.type -eq 'trim') {
+        $v = Get-TrimState
+        if ($v -lt 0) { return 'absent' }
+        if ($v -eq 0) { return 'off' }
         return 'on'
     }
     if ($c.type -eq 'tcp_lowlat') {
@@ -1331,6 +1448,22 @@ Remove-Item -LiteralPath $run -Force -ErrorAction SilentlyContinue
                     Emit @{ t = 'step'; id = $item.id; ok = $true; text = 'выключаю запись времени доступа к файлам (NTFS)' }
                     $changed++
                 }
+                elseif ($c.type -eq 'trim') {
+                    $v = Get-TrimState
+                    if ($v -lt 0) { Emit @{ t = 'step'; id = $item.id; ok = $true; text = "нет в системе: $label" }; $skipped++; continue }
+                    $key = 'trim'
+                    if ($v -eq 0) {
+                        if (-not (Has-Entry $bak $key)) { Add-Entry $bak @{ key = $key; type = 'trim'; value = $v } }
+                        Emit @{ t = 'step'; id = $item.id; ok = $true; text = "уже включено: $label" }
+                        $skipped++; continue
+                    }
+                    if (-not (Has-Entry $bak $key)) { Add-Entry $bak @{ key = $key; type = 'trim'; value = $v } }
+                    & fsutil.exe behavior set DisableDeleteNotify 0 2>&1 | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "fsutil завершился с кодом $LASTEXITCODE" }
+                    $script:TrimState = $null
+                    Emit @{ t = 'step'; id = $item.id; ok = $true; text = 'включаю TRIM для SSD' }
+                    $changed++
+                }
                 elseif ($c.type -eq 'tcp_lowlat') {
                     $ifs = @(Get-TcpIfKeys)
                     if ($ifs.Count -eq 0) { Emit @{ t = 'step'; id = $item.id; ok = $true; text = "нет в системе: $label" }; $skipped++; continue }
@@ -1514,6 +1647,24 @@ function Do-Revert {
                     Emit @{ t = 'step'; id = $item.id; ok = $true; text = 'возвращаю запись времени доступа к файлам (NTFS)' }
                     $changed++
                 }
+                elseif ($e.type -eq 'trim') {
+                    & fsutil.exe behavior set DisableDeleteNotify ([string][int]$e.value) 2>&1 | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "fsutil завершился с кодом $LASTEXITCODE" }
+                    $script:TrimState = $null
+                    Emit @{ t = 'step'; id = $item.id; ok = $true; text = 'возвращаю настройку TRIM' }
+                    $changed++
+                }
+                elseif ($e.type -eq 'pagefile') {
+                    if ([bool]$e.existed -and $null -ne $e.value) {
+                        $arr = @($e.value | ForEach-Object { [string]$_ })
+                        Set-PagingFiles $arr
+                        Emit @{ t = 'step'; id = $item.id; ok = $true; text = 'возвращаю файл подкачки как было (заработает после перезагрузки)' }
+                    } else {
+                        Remove-PagingFiles
+                        Emit @{ t = 'step'; id = $item.id; ok = $true; text = 'убираю настройку файла подкачки (заработает после перезагрузки)' }
+                    }
+                    $changed++
+                }
                 elseif ($e.type -eq 'boot') {
                     if ([int]$e.timeout -ge 0) { & bcdedit.exe /timeout ([string][int]$e.timeout) 2>&1 | Out-Null }
                     if ([string]$e.bootux -eq 'disabled') { & bcdedit.exe /set bootux disabled 2>&1 | Out-Null }
@@ -1537,6 +1688,102 @@ function Do-Revert {
         Emit @{ t = 'item-done'; id = $item.id; changed = $changed; skipped = 0; failed = $failed }
     }
     Emit @{ t = 'revert-done'; items = $revertedItems }
+}
+
+function Do-MemInfo {
+    $ram = Get-RamGB
+    $rec = Get-RecPageMB $ram
+    $curMB = 0
+    try { foreach ($p in @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue)) { $curMB += [int]$p.AllocatedBaseSize } } catch { }
+    $paging = Get-PagingFiles
+    $managed = $false
+    $staticMB = 0
+    foreach ($ln in @($paging.lines)) {
+        if ([string]$ln -match '\s0\s+0\s*$') { $managed = $true }
+    }
+    if (-not $managed) {
+        foreach ($ln in @($paging.lines)) {
+            if ([string]$ln -match '\s(\d+)\s+(\d+)\s*$') { $staticMB += [int]$Matches[2] }
+        }
+    }
+    $diskTotal = [long]0; $diskFree = [long]0
+    try { $d = New-Object System.IO.DriveInfo 'C'; if ($d.IsReady) { $diskTotal = $d.TotalSize; $diskFree = $d.TotalFreeSpace } } catch { }
+    Emit @{ t = 'result'; ok = $true; ramGB = $ram; recMB = $rec; curMB = $curMB; managed = $managed; staticMB = $staticMB; lines = @($paging.lines); trim = (Get-TrimState); diskTotal = $diskTotal; diskFree = $diskFree; admin = (Test-Admin) }
+}
+
+function Do-PagefileSet {
+    if (-not (Test-Admin)) { Emit @{ t = 'result'; ok = $false; code = 'noadmin'; message = 'Нужны права администратора' }; return }
+    $ram = Get-RamGB
+    $rec = Get-RecPageMB $ram
+    $cur = Get-PagingFiles
+    $lines = @($cur.lines)
+    $gb = [Math]::Round($rec / 1024)
+    # Уже стоит ровно столько же — ничего не меняем.
+    if ($lines.Count -eq 1 -and ([string]$lines[0]).Trim() -match ('^[A-Za-z]:\\pagefile\.sys\s+' + $rec + '\s+' + $rec + '$')) {
+        Emit @{ t = 'result'; ok = $true; changed = $false; recMB = $rec; message = "Файл подкачки уже $gb ГБ — это оптимально" }
+        return
+    }
+    $curMB = 0
+    try { foreach ($p in @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue)) { $curMB += [int]$p.AllocatedBaseSize } } catch { }
+    $need = [long]([Math]::Max(0, $rec - $curMB)) * 1MB
+    $free = [long]0
+    try { $d = New-Object System.IO.DriveInfo 'C'; if ($d.IsReady) { $free = $d.TotalFreeSpace } } catch { }
+    if ($free -gt 0 -and $need -gt 0 -and $free -lt ($need + 512MB)) {
+        Emit @{ t = 'result'; ok = $false; code = 'nospace'; message = "На диске C: мало места для файла подкачки $gb ГБ. Освободите место и попробуйте снова." }
+        return
+    }
+    $bakFile = Backup-File 'pagefile'
+    $bak = $null
+    if (Test-Path -LiteralPath $bakFile) { try { $bak = Get-Content -LiteralPath $bakFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $bak = $null } }
+    if ($null -eq $bak) { $bak = [pscustomobject]@{ id = 'pagefile'; title = 'Файл подкачки'; appliedAt = (Get-Date).ToString('o'); entries = @() } }
+    if (-not (Has-Entry $bak 'pagefile')) {
+        Add-Entry $bak @{ key = 'pagefile'; type = 'pagefile'; existed = [bool]$cur.existed; value = @($lines) }
+    }
+    $bak.appliedAt = (Get-Date).ToString('o')
+    Emit @{ t = 'step'; ok = $true; text = "Ставлю файл подкачки $gb ГБ ($rec МБ)" }
+    Set-PagingFiles @("C:\pagefile.sys $rec $rec")
+    Save-Backup $bak
+    Emit @{ t = 'result'; ok = $true; changed = $true; recMB = $rec; message = "Файл подкачки изменён на $gb ГБ. Изменение заработает после перезагрузки." }
+}
+
+function Do-Diag {
+    $tool = [string]$job.tool
+    if (-not (Test-Admin)) { Emit @{ t = 'result'; ok = $false; code = 'noadmin'; message = 'Нужны права администратора' }; return }
+    if ($tool -eq 'sfc') {
+        Emit @{ t = 'step'; ok = $true; text = 'Запускаю проверку системных файлов (sfc /scannow). Это может занять 5–15 минут…' }
+        $r = Get-Native 'sfc.exe' '/scannow'
+        $t = [string]$r.out
+        $clean = ($t -match '(не обнаружила нарушений|did not find any integrity violations)')
+        $fixed = ($t -match '(успешно исправлены|successfully repaired)')
+        $failed = ($t -match '(не удалось|unable to fix|could not perform)')
+        $ok = $false; $msg = ''
+        if ($r.code -eq 0 -or $clean) { $ok = $true; $msg = 'Системные файлы в порядке — повреждений не найдено.' }
+        elseif ($fixed -and -not $failed) { $ok = $true; $msg = 'Найдены повреждённые файлы, Windows исправила их.' }
+        else { $msg = "Не удалось проверить или исправить системные файлы (код $($r.code)). Запустите проверку образа (DISM), затем повторите SFC." }
+        Emit @{ t = 'result'; ok = $ok; tool = 'sfc'; message = $msg; lines = @(Get-TailLines $t 8) }
+        return
+    }
+    if ($tool -eq 'dism') {
+        Emit @{ t = 'step'; ok = $true; text = 'Запускаю проверку и восстановление образа Windows (DISM). Это может занять 5–20 минут…' }
+        $r = Get-Native 'dism.exe' '/English /Online /Cleanup-Image /RestoreHealth'
+        $t = [string]$r.out
+        $ok = ($r.code -eq 0 -or $r.code -eq 3010)
+        if ($ok) { $msg = 'Образ Windows проверен и восстановлен: повреждений нет или они исправлены.' }
+        else { $msg = "DISM завершился с ошибкой (код $($r.code)). Проверьте подключение к интернету и место на диске." }
+        Emit @{ t = 'result'; ok = $ok; tool = 'dism'; message = $msg; lines = @(Get-TailLines $t 8) }
+        return
+    }
+    if ($tool -eq 'chkdsk') {
+        Emit @{ t = 'step'; ok = $true; text = 'Проверяю диск C: (chkdsk /scan). Это может занять несколько минут…' }
+        $r = Get-Native 'chkdsk.exe' 'C: /scan'
+        $t = [string]$r.out
+        $ok = ($r.code -eq 0)
+        if ($ok) { $msg = 'Ошибок файловой системы не найдено.' }
+        else { $msg = "Проверка нашла проблемы или не смогла завершиться (код $($r.code)). Перезагрузите компьютер для полной проверки диска." }
+        Emit @{ t = 'result'; ok = $ok; tool = 'chkdsk'; message = $msg; lines = @(Get-TailLines $t 10) }
+        return
+    }
+    Emit @{ t = 'result'; ok = $false; tool = $tool; message = 'Неизвестная проверка' }
 }
 
 function Get-PointTime($p) {
@@ -1748,6 +1995,9 @@ try {
         'delete-point' { Do-DeletePoint }
         'junk-scan' { Do-JunkScan }
         'junk-clean' { Do-JunkClean }
+        'mem-info' { Do-MemInfo }
+        'pagefile-set' { Do-PagefileSet }
+        'diag' { Do-Diag }
         default { Emit @{ t = 'fatal'; message = "неизвестный режим: $($job.mode)" } }
     }
 } catch {
