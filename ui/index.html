@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;">
+<title>TeleOff</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-glass-source="#bg">
+<canvas id="bg" aria-hidden="true"></canvas>
+
+<svg class="svg-defs" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <linearGradient id="gaugeGrad" x1="55" y1="0" x2="425" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5b3df5"/>
+      <stop offset=".55" stop-color="#8b6dff"/>
+      <stop offset="1" stop-color="#d9c9ff"/>
+    </linearGradient>
+    <radialGradient id="hubGrad" cx=".35" cy=".3" r=".9">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".9"/>
+      <stop offset=".35" stop-color="#c9b2ff" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#4c2fd6" stop-opacity=".85"/>
+    </radialGradient>
+    <radialGradient id="tipGrad" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".98"/>
+      <stop offset=".4" stop-color="#c7b0ff" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#7c5cff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+</svg>
+
+<div id="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M12 2.6 4.6 5.7v5.5c0 4.6 3.1 8.6 7.4 10.2 4.3-1.6 7.4-5.6 7.4-10.2V5.7L12 2.6Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="m8.6 11.9 2.4 2.4 4.5-4.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </span>
+      <span class="brand-name">Tele<b>Off</b></span>
+      <span class="brand-tag">телеметрия Windows</span>
+    </div>
+    <div id="adminPill" class="pill pill-admin">проверяю права…</div>
+  </header>
+
+  <div class="shell">
+    <aside class="sidebar glass tilt" id="sidebar"></aside>
+    <main class="main" id="main"></main>
+  </div>
+</div>
+
+<canvas id="fx" aria-hidden="true"></canvas>
+<div id="modal" class="modal" hidden></div>
+<div id="toast" class="toast" hidden></div>
+
+<script src="wv-bridge.js"></script>
+<script src="bg.js"></script>
+<script src="gateline.js"></script>
+<script src="app.js"></script>
+<script src="ping.js"></script>
+<script src="fx.js"></script>
+</body>
+</html>

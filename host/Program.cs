@@ -1,0 +1,846 @@
+// TeleOff — лёгкая оболочка: окно Windows + WebView2 (Edge, уже есть в Windows 10/11).
+// Интерфейс (ui/) и движок (engine/ps.ps1, catalog.json) лежат внутри exe и
+// распаковываются в %LOCALAPPDATA%\TeleOff\app при запуске.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Net.NetworkInformation;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace TeleOff
+{
+    static class Program
+    {
+        public static string BaseDir, DataDir, AppDir, UiDir, EngineDir, VendorDir, BackupDir, IconPath, ExePath;
+
+        [STAThread]
+        static void Main()
+        {
+            BaseDir = AppDomain.CurrentDomain.BaseDirectory;
+            try { ExePath = Process.GetCurrentProcess().MainModule.FileName; } catch { ExePath = Application.ExecutablePath; }
+            DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TeleOff");
+            AppDir = Path.Combine(DataDir, "app");
+            UiDir = Path.Combine(AppDir, "ui");
+            EngineDir = Path.Combine(AppDir, "engine");
+            VendorDir = Path.Combine(AppDir, "vendor");
+            BackupDir = Path.Combine(DataDir, "backups");
+            IconPath = Path.Combine(AppDir, "icon.ico");
+
+            AppDomain.CurrentDomain.AssemblyResolve += ResolveAssembly;
+            try { ExtractAll(); } catch { }
+
+            // загрузчик WebView2 ищем в распакованной папке
+            try { SetDllDirectory(VendorDir); LoadLibrary(Path.Combine(VendorDir, "WebView2Loader.dll")); } catch { }
+
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new MainForm());
+        }
+
+        static Assembly ResolveAssembly(object sender, ResolveEventArgs args)
+        {
+            try
+            {
+                string name = new AssemblyName(args.Name).Name;
+                string p = Path.Combine(VendorDir, name + ".dll");
+                if (File.Exists(p)) return Assembly.LoadFrom(p);
+            }
+            catch { }
+            return null;
+        }
+
+        static void ExtractAll()
+        {
+            Directory.CreateDirectory(AppDir);
+            var asm = Assembly.GetExecutingAssembly();
+            foreach (string name in asm.GetManifestResourceNames())
+            {
+                if (!name.StartsWith("app/")) continue;
+                string rel = name.Substring(4);
+                string dst = Path.Combine(AppDir, rel.Replace('/', Path.DirectorySeparatorChar));
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                    using (Stream s = asm.GetManifestResourceStream(name))
+                    using (FileStream f = File.Create(dst))
+                    {
+                        if (s != null) s.CopyTo(f);
+                    }
+                }
+                catch { }
+            }
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool SetDllDirectory(string lpPathName);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr LoadLibrary(string lpFileName);
+    }
+
+    public class MainForm : Form
+    {
+        Microsoft.Web.WebView2.WinForms.WebView2 web = null;
+        Microsoft.Web.WebView2.Core.CoreWebView2 core = null;
+        JavaScriptSerializer ser = new JavaScriptSerializer();
+        Dictionary<string, object> catalogRoot = null;
+        ArrayList catalogFull = null;
+        string gpuVendor = null;
+        List<string> gpuNames = new List<string>();
+
+        [DllImport("user32.dll")]
+        static extern bool ReleaseCapture();
+
+        [DllImport("kernel32.dll")]
+        static extern ulong GetTickCount64();
+
+        [DllImport("user32.dll")]
+        static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        [DllImport("gdi32.dll")]
+        static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int w, int h);
+
+        [DllImport("user32.dll")]
+        static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool redraw);
+
+        bool dwmCorners = false;
+
+        public MainForm()
+        {
+            ser.MaxJsonLength = int.MaxValue;
+            Text = "TeleOff";
+            FormBorderStyle = FormBorderStyle.Sizable;
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(1260, 820);
+            MinimumSize = new Size(1020, 680);
+            BackColor = Color.FromArgb(4, 3, 8);
+            DoubleBuffered = true;
+            try { Icon = new Icon(Program.IconPath); } catch { }
+            Load += delegate { InitAsync(); };
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyCorners();
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (!dwmCorners) ApplyCorners();
+        }
+
+        // Скруглённые углы окна: в Windows 11 — штатно через DWM,
+        // в старых Windows — скруглённой областью окна.
+        void ApplyCorners()
+        {
+            if (Handle == IntPtr.Zero || WindowState == FormWindowState.Minimized) return;
+            bool max = WindowState == FormWindowState.Maximized;
+            try
+            {
+                int pref = max ? 1 : 2; // DWMWCP_DONOTROUND / DWMWCP_ROUND
+                dwmCorners = DwmSetWindowAttribute(Handle, 33, ref pref, 4) == 0;
+            }
+            catch { dwmCorners = false; }
+            if (dwmCorners) return;
+            try
+            {
+                if (max || WindowState == FormWindowState.Minimized) { SetWindowRgn(Handle, IntPtr.Zero, true); return; }
+                int r = 10;
+                IntPtr rgn = CreateRoundRectRgn(0, 0, Width + 1, Height + 1, r, r);
+                SetWindowRgn(Handle, rgn, true);
+            }
+            catch { }
+        }
+
+        // Своя «безрамочная» рамка: заголовок Windows убран, но окно по-прежнему
+        // тянется за края и разворачивается штатно.
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_NCCALCSIZE = 0x0083;
+            if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero)
+            {
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        async void InitAsync()
+        {
+            try
+            {
+                string userData = Path.Combine(Program.DataDir, "WebView2");
+                Directory.CreateDirectory(userData);
+                var env = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(null, userData);
+                web = new Microsoft.Web.WebView2.WinForms.WebView2();
+                web.Dock = DockStyle.Fill;
+                web.DefaultBackgroundColor = Color.FromArgb(255, 4, 3, 8);
+                Controls.Add(web);
+                await web.EnsureCoreWebView2Async(env);
+                var c = web.CoreWebView2;
+                core = c;
+                c.Settings.AreDefaultContextMenusEnabled = true;
+                c.Settings.IsZoomControlEnabled = false;
+                c.Settings.IsStatusBarEnabled = false;
+                c.Settings.IsBuiltInErrorPageEnabled = false;
+                c.SetVirtualHostNameToFolderMapping("teleoff.local", Program.UiDir, Microsoft.Web.WebView2.Core.CoreWebView2HostResourceAccessKind.Allow);
+                c.WebMessageReceived += OnWebMessage;
+                c.NavigationCompleted += OnNavDone;
+                var bg = Environment.GetEnvironmentVariable("TELEOFF_BG");
+                var url = "https://teleoff.local/index.html";
+                if (!string.IsNullOrWhiteSpace(bg)) url += "?bg=" + Uri.EscapeDataString(bg.Trim());
+                c.Navigate(url);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Не удалось открыть интерфейс. Нужен компонент «Microsoft Edge WebView2 Runtime» — в Windows 11 он уже есть, для Windows 10 его ставит Windows Update.\n\n" + ex.Message, "TeleOff", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Close();
+            }
+        }
+
+        async void OnNavDone(object sender, Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs e)
+        {
+            if (!e.IsSuccess) return;
+            string shot = Environment.GetEnvironmentVariable("TELEOFF_SHOT");
+            if (string.IsNullOrEmpty(shot)) return;
+            // отладочный снимок окна (используется при сборке для проверки)
+            try
+            {
+                int wait = 3000;
+                int.TryParse(Environment.GetEnvironmentVariable("TELEOFF_SHOT_WAIT"), out wait);
+                if (wait <= 0) wait = 3000;
+                await Task.Delay(wait);
+                string eval = Environment.GetEnvironmentVariable("TELEOFF_EVAL");
+                string eval2 = Environment.GetEnvironmentVariable("TELEOFF_EVAL2");
+                if (!string.IsNullOrEmpty(eval) || !string.IsNullOrEmpty(eval2))
+                {
+                    string r = !string.IsNullOrEmpty(eval) ? await web.ExecuteScriptAsync(eval) : "";
+                    int ew = 3000;
+                    int.TryParse(Environment.GetEnvironmentVariable("TELEOFF_EVAL_WAIT"), out ew);
+                    if (ew <= 0) ew = 3000;
+                    await Task.Delay(ew);
+                    string r2 = !string.IsNullOrEmpty(eval2) ? await web.ExecuteScriptAsync(eval2) : "";
+                    try { File.WriteAllText(shot + ".txt", (r ?? "") + "\n" + (r2 ?? ""), Encoding.UTF8); } catch { }
+                }
+                using (var fs = File.Create(shot))
+                {
+                    await web.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png, fs);
+                }
+            }
+            catch (Exception ex)
+            {
+                try { File.WriteAllText(shot + ".txt", "ERR " + ex.Message, Encoding.UTF8); } catch { }
+            }
+            Close();
+        }
+
+        void Post(object obj)
+        {
+            if (web == null) return;
+            string s = ser.Serialize(obj);
+            // веб-объект WebView2 трогаем только в потоке окна
+            Action send = delegate { try { if (core != null) core.PostWebMessageAsJson(s); } catch { } };
+            try
+            {
+                if (IsDisposed) return;
+                if (InvokeRequired) BeginInvoke(send); else send();
+            }
+            catch { }
+        }
+
+        void Reply(int rid, object result)
+        {
+            var d = new Dictionary<string, object>();
+            d["rid"] = rid;
+            d["result"] = result;
+            Post(d);
+        }
+
+        static Dictionary<string, object> ResultDict(bool ok, string error)
+        {
+            var d = new Dictionary<string, object>();
+            d["ok"] = ok;
+            if (error != null) d["error"] = error;
+            return d;
+        }
+
+        void OnWebMessage(object sender, Microsoft.Web.WebView2.Core.CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            Dictionary<string, object> msg;
+            try { msg = ser.Deserialize<Dictionary<string, object>>(e.WebMessageAsJson); }
+            catch { return; }
+            if (msg == null) return;
+            string method = msg.ContainsKey("method") ? Convert.ToString(msg["method"]) : "";
+            int rid = 0;
+            if (msg.ContainsKey("id") && msg["id"] != null) { try { rid = Convert.ToInt32(msg["id"]); } catch { } }
+            var args = new Dictionary<string, object>();
+            if (msg.ContainsKey("args") && msg["args"] is Dictionary<string, object>) args = (Dictionary<string, object>)msg["args"];
+
+            switch (method)
+            {
+                case "init": Reply(rid, MakeInit()); break;
+                case "listBackups": Reply(rid, ReadBackups()); break;
+                case "ping": Task.Run(delegate { Reply(rid, RunPing()); }); break;
+                case "run": { object req = args.ContainsKey("req") ? args["req"] : null; Task.Run(delegate { RunJob(req, rid); }); break; }
+                case "relaunchAdmin": Reply(rid, RelaunchAdmin()); break;
+                case "openRestore": try { Process.Start("rstrui.exe"); } catch { } Reply(rid, true); break;
+                case "openFolder":
+                    try { Directory.CreateDirectory(Program.BackupDir); Process.Start("explorer.exe", "\"" + Program.BackupDir + "\""); } catch { }
+                    Reply(rid, true);
+                    break;
+                case "win":
+                    string a = args.ContainsKey("a") ? Convert.ToString(args["a"]) : "";
+                    DoWin(a);
+                    Reply(rid, true);
+                    break;
+            }
+        }
+
+        // Первый шаг до интернета: адрес роутера из активного адаптера.
+        string GetGateway()
+        {
+            try
+            {
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback || ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
+                    var ip = ni.GetIPProperties();
+                    if (ip == null || ip.GatewayAddresses == null) continue;
+                    foreach (var g in ip.GatewayAddresses)
+                    {
+                        if (g == null || g.Address == null) continue;
+                        if (g.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
+                        string s = g.Address.ToString();
+                        if (s.Length == 0 || s == "0.0.0.0") continue;
+                        return s;
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        // Один замер: короткий пакет и время ответа.
+        class PingTarget
+        {
+            public string id, name, host, kind, ip = "";
+            public int sent, received;
+            public int min = int.MaxValue, max = 0, sum = 0;
+            public List<int> times = new List<int>();
+            public bool dead;
+            public Ping ping;
+        }
+
+        void PingOnce(PingTarget t, int timeout)
+        {
+            try
+            {
+                PingReply r = t.ping.Send(t.host, timeout, new byte[32]);
+                if (r != null && r.Status == IPStatus.Success)
+                {
+                    int ms = (int)r.RoundtripTime;
+                    t.received++;
+                    t.times.Add(ms);
+                    if (ms < t.min) t.min = ms;
+                    if (ms > t.max) t.max = ms;
+                    t.sum += ms;
+                    if ((t.ip == null || t.ip.Length == 0) && r.Address != null) t.ip = r.Address.ToString();
+                }
+            }
+            catch { }
+        }
+
+        // Пять раундов по одному пакету на адрес с паузой между раундами.
+        // Так пакеты не уходят пачкой всем серверам сразу — меньше ложных потерь от ограничения ответов на ping.
+        // Пропущенный пакет один раз повторяется: если ответа снова нет — это настоящая потеря.
+        Dictionary<string, object> RunPing()
+        {
+            var result = new Dictionary<string, object>();
+            try
+            {
+                var list = new List<PingTarget>();
+                string gw = GetGateway();
+                if (gw.Length > 0) { var g = new PingTarget(); g.id = "gateway"; g.name = "Роутер"; g.host = gw; g.kind = "gateway"; list.Add(g); }
+                var dns = new List<PingTarget>();
+                string[][] known = new string[][] {
+                    new[] { "cloudflare", "Cloudflare", "1.1.1.1" },
+                    new[] { "google", "Google", "8.8.8.8" },
+                    new[] { "quad9", "Quad9", "9.9.9.9" },
+                    new[] { "yandex", "Яндекс DNS", "77.88.8.8" }
+                };
+                foreach (var k in known)
+                {
+                    var t = new PingTarget();
+                    t.id = k[0]; t.name = k[1]; t.host = k[2]; t.kind = "dns";
+                    dns.Add(t); list.Add(t);
+                }
+                const int rounds = 5;
+                try
+                {
+                    foreach (var t in list) t.ping = new Ping();
+                    for (int round = 0; round < rounds; round++)
+                    {
+                        foreach (var t in list)
+                        {
+                            if (t.dead) continue;
+                            PingOnce(t, 600);
+                            t.sent++;
+                        }
+                        // два раунда без ответа — узел считается недоступным, не ждём таймауты до конца
+                        if (round == 1)
+                        {
+                            foreach (var t in list) if (t.received == 0) t.dead = true;
+                        }
+                        if (round < rounds - 1) System.Threading.Thread.Sleep(320);
+                    }
+                    // повторная попытка для пропущенных пакетов
+                    System.Threading.Thread.Sleep(350);
+                    foreach (var t in list)
+                    {
+                        if (t.dead) continue;
+                        int missed = rounds - t.received;
+                        if (missed <= 0) continue;
+                        for (int i = 0; i < missed && t.received < rounds; i++)
+                        {
+                            PingOnce(t, 600);
+                            if (i < missed - 1) System.Threading.Thread.Sleep(260);
+                        }
+                    }
+                }
+                finally
+                {
+                    foreach (var t in list) { try { if (t.ping != null) t.ping.Dispose(); } catch { } }
+                }
+                var targets = new List<Dictionary<string, object>>();
+                foreach (var t in list)
+                {
+                    var o = new Dictionary<string, object>();
+                    o["id"] = t.id;
+                    o["name"] = t.name;
+                    o["host"] = t.host;
+                    o["kind"] = t.kind;
+                    o["ip"] = t.ip ?? "";
+                    o["times"] = t.times;
+                    o["sent"] = rounds;
+                    o["lost"] = t.dead ? rounds : Math.Max(0, rounds - t.received);
+                    if (t.received > 0)
+                    {
+                        o["min"] = t.min;
+                        o["max"] = t.max;
+                        o["avg"] = Math.Round((double)t.sum / t.received, 1);
+                        o["jitter"] = t.max - t.min;
+                    }
+                    targets.Add(o);
+                }
+                result["ok"] = true;
+                result["targets"] = targets;
+                result["gateway"] = gw;
+                var dnsNow = new List<string>();
+                try
+                {
+                    foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                    {
+                        if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                        if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback || ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
+                        var ip = ni.GetIPProperties();
+                        if (ip == null || ip.DnsAddresses == null) continue;
+                        foreach (var a in ip.DnsAddresses)
+                        {
+                            if (a == null || a.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
+                            string s = a.ToString();
+                            if (s.Length > 0 && !dnsNow.Contains(s)) dnsNow.Add(s);
+                        }
+                    }
+                }
+                catch { }
+                result["current"] = dnsNow;
+            }
+            catch (Exception ex)
+            {
+                result["ok"] = false;
+                result["error"] = ex.Message;
+            }
+            return result;
+        }
+
+        void DoWin(string a)
+        {
+            if (a == "min") { WindowState = FormWindowState.Minimized; }
+            else if (a == "max")
+            {
+                if (WindowState == FormWindowState.Maximized) WindowState = FormWindowState.Normal;
+                else
+                {
+                    MaximizedBounds = Screen.FromControl(this).WorkingArea;
+                    WindowState = FormWindowState.Maximized;
+                }
+            }
+            else if (a == "close") { Close(); }
+            else if (a == "drag")
+            {
+                ReleaseCapture();
+                SendMessage(Handle, 0xA1, (IntPtr)0x2, IntPtr.Zero);
+            }
+        }
+
+        bool IsAdmin()
+        {
+            try
+            {
+                var p = new WindowsPrincipal(WindowsIdentity.GetCurrent());
+                return p.IsInRole(WindowsBuiltInRole.Administrator);
+            }
+            catch { return false; }
+        }
+
+        void EnsureCatalog()
+        {
+            if (catalogRoot != null) return;
+            string path = Path.Combine(Program.EngineDir, "catalog.json");
+            string txt = File.ReadAllText(path, Encoding.UTF8).TrimStart('\uFEFF');
+            catalogRoot = ser.Deserialize<Dictionary<string, object>>(txt);
+            catalogFull = catalogRoot["items"] as ArrayList;
+            if (catalogFull == null) catalogFull = new ArrayList();
+        }
+
+        // Видеокарта: читаем описания адаптеров из реестра (без WMI и без запуска процессов).
+        // NVIDIA важнее встроенной Intel/AMD, чтобы на ноутбуках показывать дискретную карту.
+        void EnsureGpu()
+        {
+            if (gpuVendor != null) return;
+            bool hasNvidia = false, hasAmd = false, hasIntel = false;
+            try
+            {
+                using (var baseKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"))
+                {
+                    if (baseKey != null)
+                    {
+                        foreach (string n in baseKey.GetSubKeyNames())
+                        {
+                            if (n.Length != 4) continue;
+                            bool digits = true;
+                            foreach (char ch in n) if (ch < '0' || ch > '9') { digits = false; break; }
+                            if (!digits) continue;
+                            try
+                            {
+                                using (var sk = baseKey.OpenSubKey(n))
+                                {
+                                    if (sk == null) continue;
+                                    string desc = Convert.ToString(sk.GetValue("DriverDesc", ""));
+                                    if (desc.Length == 0) continue;
+                                    string dl = desc.ToLowerInvariant();
+                                    if (dl.IndexOf("basic display") >= 0 || dl.IndexOf("basic render") >= 0) continue;
+                                    if (!gpuNames.Contains(desc)) gpuNames.Add(desc);
+                                    if (dl.IndexOf("nvidia") >= 0) hasNvidia = true;
+                                    else if (dl.IndexOf("amd") >= 0 || dl.IndexOf("radeon") >= 0 || dl.IndexOf("advanced micro devices") >= 0) hasAmd = true;
+                                    else if (dl.IndexOf("intel") >= 0) hasIntel = true;
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
+            if (hasNvidia) gpuVendor = "nvidia";
+            else if (hasAmd) gpuVendor = "amd";
+            else if (hasIntel) gpuVendor = "intel";
+            else gpuVendor = "unknown";
+        }
+
+        Dictionary<string, object> MakeInit()
+        {
+            EnsureGpu();
+            var gpu = new Dictionary<string, object>();
+            gpu["vendor"] = gpuVendor;
+            gpu["names"] = gpuNames;
+            var d = new Dictionary<string, object>();
+            d["admin"] = IsAdmin();
+            d["catalog"] = PublicCatalog();
+            d["backups"] = ReadBackups();
+            d["backupDir"] = Program.BackupDir;
+            d["gpu"] = gpu;
+            try { d["bootTime"] = DateTime.UtcNow.AddMilliseconds(-(double)GetTickCount64()).ToString("yyyy-MM-ddTHH:mm:ssZ"); }
+            catch { d["bootTime"] = ""; }
+            return d;
+        }
+
+        Dictionary<string, object> PublicCatalog()
+        {
+            EnsureCatalog();
+            EnsureGpu();
+            var items = new ArrayList();
+            foreach (object o in catalogFull)
+            {
+                var it = o as Dictionary<string, object>;
+                if (it == null) continue;
+                string needGpu = it.ContainsKey("gpu") && it["gpu"] != null ? Convert.ToString(it["gpu"]) : "";
+                if (needGpu.Length > 0 && gpuVendor != "unknown" && needGpu != gpuVendor) continue;
+                var p = new Dictionary<string, object>();
+                p["id"] = it["id"];
+                p["section"] = it["section"];
+                p["title"] = it["title"];
+                p["what"] = it["what"];
+                p["stops"] = it.ContainsKey("stops") ? it["stops"] : "";
+                p["risk"] = it.ContainsKey("risk") ? it["risk"] : "safe";
+                p["gpu"] = needGpu.Length > 0 ? needGpu : null;
+                p["reboot"] = it.ContainsKey("reboot") && it["reboot"] is bool && (bool)it["reboot"];
+                var ch = it["checks"] as ArrayList;
+                p["checks"] = ch != null ? ch.Count : 0;
+                items.Add(p);
+            }
+            var d = new Dictionary<string, object>();
+            d["sections"] = catalogRoot["sections"];
+            d["items"] = items;
+            return d;
+        }
+
+        ArrayList ReadBackups()
+        {
+            var list = new List<Dictionary<string, object>>();
+            try
+            {
+                if (Directory.Exists(Program.BackupDir))
+                {
+                    foreach (string f in Directory.GetFiles(Program.BackupDir, "*.json"))
+                    {
+                        try
+                        {
+                            string txt = File.ReadAllText(f, Encoding.UTF8).TrimStart('\uFEFF');
+                            var b = ser.Deserialize<Dictionary<string, object>>(txt);
+                            if (b == null) continue;
+                            var e = new Dictionary<string, object>();
+                            e["id"] = b.ContainsKey("id") ? b["id"] : Path.GetFileNameWithoutExtension(f);
+                            e["title"] = b.ContainsKey("title") ? b["title"] : "";
+                            e["appliedAt"] = b.ContainsKey("appliedAt") ? b["appliedAt"] : "";
+                            var arr = b.ContainsKey("entries") ? b["entries"] as ArrayList : null;
+                            e["entries"] = arr != null ? arr.Count : 0;
+                            list.Add(e);
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            list.Sort(delegate(Dictionary<string, object> a, Dictionary<string, object> b)
+            {
+                return string.CompareOrdinal(Convert.ToString(b["appliedAt"]), Convert.ToString(a["appliedAt"]));
+            });
+            return new ArrayList(list);
+        }
+
+        // Для отката: к обычным пунктам каталога добавляем резервные копии,
+        // которых нет в каталоге (например, "dns_best" — лучший DNS из проверки задержки).
+        ArrayList PickRevertItems(List<string> ids)
+        {
+            var items = PickItems(ids);
+            var have = new HashSet<string>();
+            foreach (object o in items)
+            {
+                var d = o as Dictionary<string, object>;
+                if (d != null) have.Add(Convert.ToString(d["id"]));
+            }
+            foreach (string id in ids)
+            {
+                if (have.Contains(id)) continue;
+                string f = Path.Combine(Program.BackupDir, id + ".json");
+                if (!File.Exists(f)) continue;
+                string title = id;
+                try
+                {
+                    var b = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(f, Encoding.UTF8).TrimStart('\uFEFF'));
+                    if (b != null && b.ContainsKey("title") && b["title"] != null) title = Convert.ToString(b["title"]);
+                }
+                catch { }
+                var p = new Dictionary<string, object>();
+                p["id"] = id;
+                p["title"] = title;
+                items.Add(p);
+            }
+            return items;
+        }
+
+        ArrayList PickItems(List<string> ids)
+        {
+            EnsureCatalog();
+            var set = new HashSet<string>(ids);
+            var outList = new ArrayList();
+            foreach (object o in catalogFull)
+            {
+                var it = o as Dictionary<string, object>;
+                if (it == null) continue;
+                string id = Convert.ToString(it["id"]);
+                if (set.Count > 0 && !set.Contains(id)) continue;
+                var p = new Dictionary<string, object>();
+                p["id"] = id;
+                p["title"] = it["title"];
+                p["checks"] = it["checks"];
+                outList.Add(p);
+            }
+            return outList;
+        }
+
+        void RunJob(object reqObj, int rid)
+        {
+            bool ok = false;
+            string error = null;
+            string tmp = null;
+            var evList = new ArrayList();
+            try
+            {
+                var req = reqObj as Dictionary<string, object>;
+                if (req == null) { Reply(rid, ResultDict(false, "пустой запрос")); return; }
+                string action = req.ContainsKey("action") ? Convert.ToString(req["action"]) : "";
+                var ids = new List<string>();
+                if (req.ContainsKey("ids") && req["ids"] is ArrayList)
+                {
+                    foreach (object o in (ArrayList)req["ids"]) ids.Add(Convert.ToString(o));
+                }
+                var job = new Dictionary<string, object>();
+                if (action == "scan") { job["mode"] = "scan"; job["items"] = PickItems(ids); job["backupDir"] = Program.BackupDir; }
+                else if (action == "apply") { job["mode"] = "apply"; job["items"] = PickItems(ids); job["backupDir"] = Program.BackupDir; }
+                else if (action == "revert")
+                {
+                    if (ids.Count == 0)
+                    {
+                        foreach (object o in ReadBackups())
+                        {
+                            var b = o as Dictionary<string, object>;
+                            if (b != null) ids.Add(Convert.ToString(b["id"]));
+                        }
+                    }
+                    job["mode"] = "revert"; job["items"] = PickRevertItems(ids); job["backupDir"] = Program.BackupDir;
+                }
+                else if (action == "dns-best")
+                {
+                    string provider = req.ContainsKey("provider") ? Convert.ToString(req["provider"]) : "";
+                    string pname = req.ContainsKey("name") ? Convert.ToString(req["name"]) : provider;
+                    var srv = new List<string>();
+                    if (req.ContainsKey("servers") && req["servers"] is ArrayList)
+                    {
+                        foreach (object o in (ArrayList)req["servers"]) { string s = Convert.ToString(o); if (s.Length > 0 && !srv.Contains(s)) srv.Add(s); }
+                    }
+                    if (provider.Length == 0 || srv.Count == 0) { Reply(rid, ResultDict(false, "не выбран DNS-сервер")); return; }
+                    var item = new Dictionary<string, object>();
+                    item["id"] = "dns_best";
+                    item["title"] = "Лучший DNS по проверке задержки (" + pname + ")";
+                    var chk = new Dictionary<string, object>();
+                    chk["type"] = "dns";
+                    chk["servers"] = srv;
+                    chk["label"] = "DNS " + pname + ": " + string.Join(", ", srv.ToArray());
+                    var chks = new ArrayList();
+                    chks.Add(chk);
+                    item["checks"] = chks;
+                    var arr = new ArrayList();
+                    arr.Add(item);
+                    job["mode"] = "apply"; job["items"] = arr; job["backupDir"] = Program.BackupDir;
+                }
+                else if (action == "checkpoint")
+                {
+                    job["mode"] = "checkpoint";
+                    job["enableProtection"] = req.ContainsKey("enableProtection") && req["enableProtection"] is bool && (bool)req["enableProtection"];
+                    job["force"] = req.ContainsKey("force") && req["force"] is bool && (bool)req["force"];
+                }
+                else if (action == "points") { job["mode"] = "points"; }
+                else if (action == "delete-point")
+                {
+                    job["mode"] = "delete-point";
+                    if (req.ContainsKey("seq")) job["seq"] = Convert.ToInt32(req["seq"]);
+                }
+                else if (action == "junk-scan") { job["mode"] = "junk-scan"; job["backupDir"] = Program.BackupDir; }
+                else if (action == "junk-clean") { job["mode"] = "junk-clean"; job["backupDir"] = Program.BackupDir; }
+                else { Reply(rid, ResultDict(false, "неизвестное действие")); return; }
+
+                tmp = Path.Combine(Path.GetTempPath(), "teleoff-job-" + Process.GetCurrentProcess().Id + "-" + DateTime.Now.Ticks + ".json");
+                File.WriteAllText(tmp, ser.Serialize(job), new UTF8Encoding(false));
+                string ps1 = Path.Combine(Program.EngineDir, "ps.ps1");
+                var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + ps1 + "\" -JobFile \"" + tmp + "\"");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+
+                var fatalLock = new object();
+                string fatal = null;
+                bool fatalSet = false;
+                var errSb = new StringBuilder();
+
+                using (var p = new Process())
+                {
+                    p.StartInfo = psi;
+                    p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
+                    {
+                        if (e.Data == null) return;
+                        string line = e.Data.Trim();
+                        if (line.Length == 0 || line[0] != '{') return;
+                        object ev = null;
+                        try { ev = ser.DeserializeObject(line); } catch { return; }
+                        var evd = ev as Dictionary<string, object>;
+                        if (evd != null && evd.ContainsKey("t") && Convert.ToString(evd["t"]) == "fatal")
+                        {
+                            lock (fatalLock)
+                            {
+                                fatal = evd.ContainsKey("message") ? Convert.ToString(evd["message"]) : "ошибка";
+                                fatalSet = true;
+                            }
+                        }
+                        lock (fatalLock) { evList.Add(ev); }
+                        var wrap = new Dictionary<string, object>();
+                        wrap["ev"] = ev;
+                        Post(wrap);
+                    };
+                    p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) errSb.AppendLine(e.Data); };
+                    p.Start();
+                    p.BeginOutputReadLine();
+                    p.BeginErrorReadLine();
+                    p.WaitForExit();
+                    int code = p.ExitCode;
+                    lock (fatalLock)
+                    {
+                        ok = code == 0 && !fatalSet;
+                        if (!ok) error = fatalSet ? fatal : (errSb.Length > 0 ? errSb.ToString().Trim() : "PowerShell завершился с кодом " + code);
+                    }
+                }
+            }
+            catch (Exception ex) { ok = false; error = ex.Message; }
+            try { if (tmp != null && File.Exists(tmp)) File.Delete(tmp); } catch { }
+            var rd = new Dictionary<string, object>();
+            rd["ok"] = ok;
+            rd["error"] = error;
+            rd["events"] = evList;
+            Reply(rid, rd);
+        }
+
+        Dictionary<string, object> RelaunchAdmin()
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(Program.ExePath);
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                psi.WorkingDirectory = Program.BaseDir;
+                Process.Start(psi);
+                Task.Delay(250).ContinueWith(delegate { try { BeginInvoke(new Action(Close)); } catch { } });
+                return ResultDict(true, null);
+            }
+            catch (Exception ex) { return ResultDict(false, ex.Message); }
+        }
+    }
+
+}

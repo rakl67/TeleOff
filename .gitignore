@@ -1,0 +1,19 @@
+# сборка
+dist/
+*.exe
+*.tmp
+engine/catalog.json
+
+# зависимости
+node_modules/
+npm-debug.log*
+
+# редакторы
+.vs/
+.vscode/
+.idea/
+
+# система
+Thumbs.db
+desktop.ini
+.DS_Store
