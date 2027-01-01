@@ -117,6 +117,12 @@ namespace TeleOff
 
         bool dwmCorners = false;
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct MINMAXINFO
+        {
+            public int r0, r1, maxX, maxY, maxPosX, maxPosY, minX, minY, maxTrackX, maxTrackY;
+        }
+
         public MainForm()
         {
             ser.MaxJsonLength = int.MaxValue;
@@ -124,8 +130,17 @@ namespace TeleOff
             FormBorderStyle = FormBorderStyle.Sizable;
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(1260, 820);
-            MinimumSize = new Size(1020, 680);
+            MinimumSize = new Size(1000, 680);
             BackColor = Color.FromArgb(4, 3, 8);
+            // отладочный размер окна для проверки вёрстки: TELEOFF_SIZE=1000x680
+            string sz = Environment.GetEnvironmentVariable("TELEOFF_SIZE");
+            if (!string.IsNullOrEmpty(sz))
+            {
+                string[] p = sz.Split('x');
+                int w, h;
+                if (p.Length == 2 && int.TryParse(p[0], out w) && int.TryParse(p[1], out h) && w >= 600 && h >= 500)
+                    ClientSize = new Size(w, h);
+            }
             DoubleBuffered = true;
             try { Icon = new Icon(Program.IconPath); } catch { }
             Load += delegate { InitAsync(); };
@@ -171,10 +186,25 @@ namespace TeleOff
         protected override void WndProc(ref Message m)
         {
             const int WM_NCCALCSIZE = 0x0083;
+            const int WM_GETMINMAXINFO = 0x0024;
             if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero)
             {
                 m.Result = IntPtr.Zero;
                 return;
+            }
+            if (m.Msg == WM_GETMINMAXINFO)
+            {
+                base.WndProc(ref m);
+                try
+                {
+                    MINMAXINFO mmi = (MINMAXINFO)Marshal.PtrToStructure(m.LParam, typeof(MINMAXINFO));
+                    mmi.minX = MinimumSize.Width;
+                    mmi.minY = MinimumSize.Height;
+                    Marshal.StructureToPtr(mmi, m.LParam, true);
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
+                catch { }
             }
             base.WndProc(ref m);
         }
@@ -495,6 +525,29 @@ namespace TeleOff
             {
                 ReleaseCapture();
                 SendMessage(Handle, 0xA1, (IntPtr)0x2, IntPtr.Zero);
+            }
+            else if (a != null && a.StartsWith("resize-"))
+            {
+                // Тянем за край окна: интерфейс закрывает всю площадь, поэтому
+                // край определяет страница и передаёт сюда сторону (l, r, t, b и углы).
+                if (WindowState != FormWindowState.Normal) return;
+                int ht = 0;
+                switch (a.Substring(7))
+                {
+                    case "l": ht = 10; break;
+                    case "r": ht = 11; break;
+                    case "t": ht = 12; break;
+                    case "tl": ht = 13; break;
+                    case "tr": ht = 14; break;
+                    case "b": ht = 15; break;
+                    case "bl": ht = 16; break;
+                    case "br": ht = 17; break;
+                }
+                if (ht != 0)
+                {
+                    ReleaseCapture();
+                    SendMessage(Handle, 0xA1, (IntPtr)ht, IntPtr.Zero);
+                }
             }
         }
 

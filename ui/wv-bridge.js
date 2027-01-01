@@ -65,6 +65,43 @@
   }
   if (document.body) addControls(); else document.addEventListener('DOMContentLoaded', addControls);
 
+  // Изменение размера окна: страница занимает всё окно, поэтому край ловим
+  // здесь (6 px от границы) и просим оболочку потянуть нужную сторону.
+  var EDGE = 6;
+  var CUR = { l: 'ew-resize', r: 'ew-resize', t: 'ns-resize', b: 'ns-resize', tl: 'nwse-resize', br: 'nwse-resize', tr: 'nesw-resize', bl: 'nesw-resize' };
+  var curEdge = '';
+
+  function edgeAt(x, y) {
+    var w = window.innerWidth, h = window.innerHeight;
+    var l = x <= EDGE, r = x >= w - EDGE, t = y <= EDGE, b = y >= h - EDGE;
+    if (!l && !r && !t && !b) return '';
+    return (t ? 't' : b ? 'b' : '') + (l ? 'l' : r ? 'r' : '');
+  }
+  function isMaxed() {
+    try {
+      return window.outerWidth >= window.screen.availWidth - 2 && window.outerHeight >= window.screen.availHeight - 2;
+    } catch (err) { return false; }
+  }
+  function setEdge(ed) {
+    if (ed === curEdge) return;
+    curEdge = ed;
+    document.documentElement.style.cursor = ed ? CUR[ed] : '';
+  }
+
+  document.addEventListener('mousemove', function (e) {
+    setEdge(isMaxed() ? '' : edgeAt(e.clientX, e.clientY));
+  }, true);
+  document.addEventListener('mouseleave', function () { setEdge(''); });
+  document.addEventListener('mousedown', function (e) {
+    if (e.button !== 0) return;
+    var ed = isMaxed() ? '' : edgeAt(e.clientX, e.clientY);
+    if (!ed) return;
+    e.preventDefault();
+    e.stopPropagation();
+    document.documentElement.style.cursor = CUR[ed] || '';
+    window.teleoff.win('resize-' + ed).then(function () { setEdge(''); });
+  }, true);
+
   // Перетаскивание окна за верхнюю полосу — только через оболочку, без нативной
   // зоны перетаскивания: два механизма одновременно спорят и окно дёргается.
   // Пока окно двигают, анимации фона и капель на паузе (класс dragging).
@@ -72,6 +109,7 @@
     if (e.button !== 0) return;
     if (e.target.closest('.wv-win') || e.target.closest('button') || e.target.closest('input')) return;
     if (e.target.closest('.topbar')) {
+      if (e.detail >= 2) { window.teleoff.win('max'); return; }
       document.documentElement.classList.add('dragging');
       window.teleoff.win('drag').then(function () {
         document.documentElement.classList.remove('dragging');
