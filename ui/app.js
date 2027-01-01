@@ -20,11 +20,14 @@ const I = {
   bolt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5 4.5 13.5H11L10 21.5l8.5-11H12l1-8Z"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 13h9l1-13"/><path d="M10 11v6M14 11v6"/></svg>',
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H15"/></svg>',
   drive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="6" width="17" height="12" rx="2.5"/><path d="M6.5 15h4"/><circle cx="17" cy="15" r=".9" fill="currentColor"/></svg>',
   diagnostic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4.5" width="14" height="17" rx="2.5"/><path d="M9 4.5V3.8A1.8 1.8 0 0 1 10.8 2h2.4A1.8 1.8 0 0 1 15 3.8v.7M7.5 13h2.2l1.5-2.7 2.2 5.4 1.5-2.7h1.6"/></svg>',
   rocket: '<svg viewBox="0 0 48 48" fill="none"><defs><linearGradient id="rkGrad" x1="14" y1="6" x2="36" y2="40" gradientUnits="userSpaceOnUse"><stop stop-color="#f0e8ff"/><stop offset=".5" stop-color="#a78bfa"/><stop offset="1" stop-color="#6a4af6"/></linearGradient></defs><path d="M24 4c7.2 4.4 11 11.2 11 19.6 0 5.3-2.1 9.9-5.2 13.2L24 42l-5.8-5.2C15.1 33.5 13 28.9 13 23.6 13 15.2 16.8 8.4 24 4Z" fill="url(#rkGrad)" stroke="#fff" stroke-opacity=".55" stroke-width="1.2"/><circle cx="24" cy="20.5" r="4.4" fill="#191037" stroke="#e9ddff" stroke-width="1.7"/><path d="M18.8 33.6 13 39.5l1.4-8.1M29.2 33.6 35 39.5l-1.4-8.1" fill="#7c5cff" stroke="#e9ddff" stroke-opacity=".7" stroke-width="1"/><path d="M24 42.5c-2.4 0-4.3-1.6-4.3-3.6h8.6c0 2-1.9 3.6-4.3 3.6Z" fill="#ffcf8a"/></svg>',
+  chip: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/><path d="M9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3"/></svg>',
+  launch: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4.5v15l12-7.5L7 4.5Z"/></svg>',
 };
-const SEC_ICON = { telemetry: I.pulse, ads: I.megaphone, privacy: I.eye, network: I.globe, memory: I.drive, apps: I.box, optimize: I.bolt, home: I.home, rollback: I.undo, diag: I.diagnostic };
+const SEC_ICON = { telemetry: I.pulse, ads: I.megaphone, privacy: I.eye, network: I.globe, memory: I.drive, apps: I.box, builtin: I.trash, optimize: I.bolt, home: I.home, rollback: I.undo, diag: I.diagnostic };
 
 const S = {
   admin: false,
@@ -101,7 +104,7 @@ async function init() {
 }
 
 const STATE_LABEL = { on: 'включено', off: 'уже выключено', absent: 'не найдено в системе' };
-const STAGE_SHORT = { telemetry: 'Телеметрия', ads: 'Реклама', privacy: 'Приватность', network: 'Сеть', memory: 'Память и диск', apps: 'Программы', optimize: 'Оптимизация' };
+const STAGE_SHORT = { telemetry: 'Телеметрия', ads: 'Реклама', privacy: 'Приватность', network: 'Сеть', memory: 'Память и диск', apps: 'Программы', builtin: 'Встроенные программы', optimize: 'Оптимизация' };
 const OPT_SEC = 'optimize';
 const MEM_SEC = 'memory';
 const isTune = (it) => it.section === OPT_SEC || it.section === MEM_SEC;
@@ -138,6 +141,8 @@ function render() {
   else if (v.name === 'junk') renderJunk(anim);
   else if (v.name === 'ping') renderPing(anim);
   else if (v.name === 'diag') renderDiag(anim);
+  else if (v.name === 'startup') renderStartup(anim);
+  else if (v.name === 'hardware') renderHw(anim);
   else renderRollback(anim);
 }
 
@@ -154,6 +159,8 @@ function renderSidebar() {
   html += `<button class="nav-item nav-junk ${S.view.name === 'junk' ? 'active' : ''}" data-nav="junk"><span class="ico">${I.trash}</span>Чистка мусора${J.total > 0 ? `<span class="cnt warn">${esc(fmtSizeShort(J.total))}</span>` : ''}</button>`;
   html += `<button class="nav-item ${S.view.name === 'ping' ? 'active' : ''}" data-nav="ping"><span class="ico">${I.pulse}</span>Проверка задержки</button>`;
   html += `<button class="nav-item ${S.view.name === 'diag' ? 'active' : ''}" data-nav="diag"><span class="ico">${I.diagnostic}</span>Диагностика</button>`;
+  html += `<button class="nav-item ${S.view.name === 'startup' ? 'active' : ''}" data-nav="startup"><span class="ico">${I.launch}</span>Автозагрузка</button>`;
+  html += `<button class="nav-item ${S.view.name === 'hardware' ? 'active' : ''}" data-nav="hardware"><span class="ico">${I.chip}</span>Железо</button>`;
   html += '<div class="nav-label">Разделы</div>';
   for (const sec of S.sections) {
     const k = counts(itemsOf(sec.id).map((i) => i.id));
@@ -332,6 +339,7 @@ function renderSection(secId, anim) {
   const sec = S.sections.find((s) => s.id === secId);
   if (!sec) { S.view = { name: 'home' }; renderHome(true); return; }
   const opt = secId === OPT_SEC || secId === MEM_SEC;
+  const builtin = secId === 'builtin';
   const list = itemsOf(secId);
   const c = counts(list.map((i) => i.id));
 
@@ -344,13 +352,13 @@ function renderSection(secId, anim) {
     const reboot = needsReboot(it, st);
     const open = S.open.has(it.id);
     const canToggle = known && !S.running && (on ? true : backed);
-    const titleAttr = !known ? 'Сначала запустите сканирование на главной' : (on ? (opt ? 'Оптимизировать' : 'Выключить') : (backed ? 'Вернуть как было' : (opt ? 'Уже оптимизировано' : 'Выключено не TeleOff — менять нечего')));
+    const titleAttr = !known ? 'Сначала запустите сканирование на главной' : (on ? (opt ? 'Оптимизировать' : (builtin ? 'Удалить приложение' : 'Выключить')) : (backed ? 'Вернуть как было' : (opt ? 'Уже оптимизировано' : (builtin ? 'Уже удалено' : 'Выключено не TeleOff — менять нечего'))));
 
     let tag = '<span class="tag">не проверено</span>';
     if (known) {
-      if (on) tag = `<span class="tag on">${opt ? 'Можно улучшить' : 'Включено'}</span>`;
+      if (on) tag = `<span class="tag on">${opt ? 'Можно улучшить' : (builtin ? 'Установлено' : 'Включено')}</span>`;
       else if (backed) tag = `<span class="tag changed">${opt ? 'Оптимизировано TeleOff' : 'Выключено TeleOff'}</span>`;
-      else if (st.state === 'off') tag = `<span class="tag off">${opt ? 'Уже оптимизировано' : 'Уже выключено'}</span>`;
+      else if (st.state === 'off') tag = `<span class="tag off">${opt ? 'Уже оптимизировано' : (builtin ? 'Уже удалено' : 'Уже выключено')}</span>`;
       else tag = '<span class="tag absent">Нет в системе</span>';
     }
     const risk = it.risk === 'caution' ? '<span class="tag caution">может убрать функцию</span>' : '';
@@ -395,22 +403,26 @@ function renderSection(secId, anim) {
         <div class="page-title">${esc(sec.title)}</div>
         <div class="page-sub">${esc(sec.hint)}</div>
         <div class="section-meta">
-          <span class="tag on">${opt ? 'можно улучшить' : 'включено'} ${c.on}</span>
-          <span class="tag off">${opt ? 'уже оптимизировано' : 'уже выключено'} ${c.off}</span>
+          <span class="tag on">${opt ? 'можно улучшить' : (builtin ? 'установлено' : 'включено')} ${c.on}</span>
+          <span class="tag off">${opt ? 'уже оптимизировано' : (builtin ? 'уже удалено' : 'уже выключено')} ${c.off}</span>
           <span class="tag absent">нет в системе ${c.absent}</span>
           ${c.unknown ? `<span class="tag">не проверено ${c.unknown}</span>` : ''}
           ${gpuTag}
         </div>
       </div>
       <div class="page-actions">
-        <button class="btn btn-primary btn-sm" data-act="sec-disable" data-sec="${sec.id}" ${(!c.on || S.running) ? 'disabled' : ''}>${opt ? I.bolt : I.power}${opt ? 'Оптимизировать в разделе' : 'Выключить в разделе'}</button>
-        <button class="btn btn-ghost btn-sm" data-act="sec-revert" data-sec="${sec.id}" ${(!c.backedUp || S.running) ? 'disabled' : ''}>${I.undo}Вернуть в разделе</button>
+        <button class="btn btn-primary btn-sm" data-act="sec-disable" data-sec="${sec.id}" ${(!c.on || S.running) ? 'disabled' : ''}>${opt ? I.bolt : I.power}${opt ? 'Оптимизировать в разделе' : (builtin ? 'Удалить в разделе' : 'Выключить в разделе')}</button>
+        ${builtin ? '' : `<button class="btn btn-ghost btn-sm" data-act="sec-revert" data-sec="${sec.id}" ${(!c.backedUp || S.running) ? 'disabled' : ''}>${I.undo}Вернуть в разделе</button>`}
       </div>
     </div>
     ${secId === MEM_SEC ? memoryPanelHtml() : ''}
+    ${secId === OPT_SEC ? powerPanelHtml() : ''}
+    ${secId === 'network' ? dnsPanelHtml() : ''}
     <div class="items${anim ? ' anim' : ''}">${cards}</div>
   </div>`;
   if (secId === MEM_SEC) ensureMem();
+  if (secId === OPT_SEC) ensurePower();
+  if (secId === 'network') ensureDnsPanel();
 }
 
 function renderRollback(anim) {
@@ -1365,15 +1377,21 @@ function confirmDisable(ids) {
   if (!list.length) return Promise.resolve(false);
   const n = list.length;
   const opt = list.every(isTune);
+  const irrev = list.every((it) => it.section === 'builtin');
+  const head = irrev
+    ? (n === 1 ? 'Удалить это приложение?' : `Удалить ${n} ${plural(n, 'приложение', 'приложения', 'приложений')}?`)
+    : (opt ? (n === 1 ? 'Оптимизировать этот пункт?' : `Оптимизировать ${n} ${plural(n, 'пункт', 'пункта', 'пунктов')}?`) : (n === 1 ? 'Выключить этот пункт?' : `Выключить ${n} ${plural(n, 'пункт', 'пункта', 'пунктов')}?`));
+  const note = irrev ? '<p>Приложения будут удалены с компьютера для всех пользователей. <b>Вернуть их через TeleOff нельзя</b> — только установить заново из Microsoft Store.</p>' : '<p>Коротко, что изменится:</p>';
+  const okTxt = irrev ? 'Удалить' : (opt ? 'Оптимизировать' : 'Выключить');
   return new Promise((resolve) => {
     openModal(`<div class="dialog glass">
-      <div class="dialog-ico">${opt ? I.bolt : I.power}</div>
-      <h2>${opt ? (n === 1 ? 'Оптимизировать этот пункт?' : `Оптимизировать ${n} ${plural(n, 'пункт', 'пункта', 'пунктов')}?`) : (n === 1 ? 'Выключить этот пункт?' : `Выключить ${n} ${plural(n, 'пункт', 'пункта', 'пунктов')}?`)}</h2>
-      <p>Коротко, что изменится:</p>
+      <div class="dialog-ico">${irrev ? I.trash : (opt ? I.bolt : I.power)}</div>
+      <h2>${head}</h2>
+      ${note}
       <div class="dialog-box confirm-list">${list.map((it) => `<div class="ci"><b>${esc(it.title)}</b><span>${esc(it.stops || it.what)}</span></div>`).join('')}</div>
       <div class="dialog-actions">
         <button class="btn btn-ghost" data-c="cancel">Отмена</button>
-        <button class="btn btn-primary" data-c="ok">${opt ? I.bolt : I.power}${opt ? 'Оптимизировать' : 'Выключить'}</button>
+        <button class="btn btn-primary" data-c="ok">${irrev ? I.trash : (opt ? I.bolt : I.power)}${okTxt}</button>
       </div>
     </div>`, (act) => { resolve(act === 'ok'); return true; }, { strict: true });
   });
@@ -1610,7 +1628,64 @@ function toast(msg) {
   toast._t = setTimeout(() => { t.hidden = true; }, 3200);
 }
 
+function bindSwitchDrag() {
+  const KNOB = 18;
+  let drag = null;
+  let suppress = 0;
+  document.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const sw = e.target.closest && e.target.closest('.switch');
+    if (!sw) return;
+    const input = sw.querySelector('input');
+    if (!input || input.disabled) return;
+    drag = { sw: sw, input: input, tr: sw.querySelector('.tr'), startX: e.clientX, orig: input.checked, moved: false, eff: null, id: e.pointerId };
+    try { sw.setPointerCapture(e.pointerId); } catch (err) { }
+  });
+  document.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.startX;
+    if (!drag.moved && Math.abs(dx) < 3) return;
+    if (!drag.moved) { drag.moved = true; drag.sw.classList.add('dragging'); }
+    const base = drag.orig ? KNOB : 0;
+    const eff = Math.max(0, Math.min(KNOB, base + dx));
+    drag.eff = eff;
+    if (drag.tr) drag.tr.style.setProperty('--kdrag', (eff - base).toFixed(1) + 'px');
+  });
+  const finish = (e, cancel) => {
+    if (!drag || (e && e.pointerId !== drag.id)) return;
+    const d = drag;
+    drag = null;
+    d.sw.classList.remove('dragging');
+    if (d.tr) d.tr.style.removeProperty('--kdrag');
+    try { d.sw.releasePointerCapture(d.id); } catch (err) { }
+    if (!d.moved) return;
+    suppress = Date.now();
+    if (cancel) return;
+    const eff = d.eff === null ? (d.orig ? KNOB : 0) : d.eff;
+    const want = eff > KNOB / 2;
+    if (want !== d.orig) {
+      d.input.checked = want;
+      d.input.dispatchEvent(new Event('change', { bubbles: true }));
+    } else {
+      d.input.checked = d.orig;
+    }
+  };
+  document.addEventListener('pointerup', (e) => finish(e, false));
+  document.addEventListener('pointercancel', (e) => finish(e, true));
+  document.addEventListener('click', (e) => {
+    if (suppress && Date.now() - suppress < 120) {
+      const sw = e.target.closest && e.target.closest('.switch');
+      suppress = 0;
+      if (sw) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }
+  }, true);
+}
+
 function bindGlobalEvents() {
+  bindSwitchDrag();
   document.addEventListener('click', (e) => {
     const nav = e.target.closest('[data-nav]');
     if (nav) {
@@ -1619,11 +1694,15 @@ function bindGlobalEvents() {
       else if (v === 'junk') S.view = { name: 'junk' };
       else if (v === 'ping') { S.view = { name: 'ping' }; enterPing(); }
       else if (v === 'diag') { S.view = { name: 'diag' }; }
+      else if (v === 'startup') { S.view = { name: 'startup' }; }
+      else if (v === 'hardware') { S.view = { name: 'hardware' }; }
       else if (v === 'rollback') { S.view = { name: 'rollback' }; loadPoints(); }
       else if (v.startsWith('sec:')) S.view = { name: 'section', id: v.slice(4) };
       render();
       $('#main').scrollTop = 0;
       if (v === 'junk' && (!J.loaded || (!J.cats.length && J.status === 'idle'))) loadJunk();
+      if (v === 'startup') enterStartup();
+      if (v === 'hardware') enterHw();
       return;
     }
     const act = e.target.closest('[data-act]');
@@ -1798,6 +1877,30 @@ async function onAction(act, el) {
       break;
     case 'mem-pf-revert':
       memRevertPagefile();
+      break;
+    case 'power-refresh':
+      PW.loaded = false;
+      loadPower();
+      break;
+    case 'power-set':
+      powerSet(el.dataset.target);
+      break;
+    case 'dns-provider':
+      dnsProviderApply(el.dataset.id);
+      break;
+    case 'dns-custom-apply':
+      dnsCustomApply();
+      break;
+    case 'dns-custom-revert':
+      dnsCustomRevert();
+      break;
+    case 'startup-refresh':
+      ST.loaded = false;
+      loadStartup();
+      break;
+    case 'hw-refresh':
+      HW.loaded = false;
+      loadHw();
       break;
     case 'diag-run':
       runDiagTool(el.dataset.tool);

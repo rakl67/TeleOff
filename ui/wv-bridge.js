@@ -44,6 +44,7 @@
     reboot: function () { return call('reboot'); },
     openRestore: function () { return call('openRestore'); },
     openFolder: function () { return call('openFolder'); },
+    revealPath: function (path) { return call('revealPath', { path: path }); },
     win: function (a) { return call('win', { a: a }); },
   };
 

@@ -17,6 +17,10 @@ MSYS2_ARG_CONV_EXCL='*' "$CSC" -nologo -target:winexe -optimize+ -platform:x64 -
   -resource:'ui\app.js,app/ui/app.js' \
   -resource:'ui\ping.js,app/ui/ping.js' \
   -resource:'ui\diag.js,app/ui/diag.js' \
+  -resource:'ui\dns-panel.js,app/ui/dns-panel.js' \
+  -resource:'ui\power.js,app/ui/power.js' \
+  -resource:'ui\startup.js,app/ui/startup.js' \
+  -resource:'ui\hw.js,app/ui/hw.js' \
   -resource:'ui\bg.js,app/ui/bg.js' \
   -resource:'ui\fx.js,app/ui/fx.js' \
   -resource:'ui\gateline.js,app/ui/gateline.js' \

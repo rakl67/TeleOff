@@ -130,11 +130,17 @@ function Check-Label($c) {
     if ($c.type -eq 'amd_gpu') { return 'AMD → отключение ULPS и power gating' }
     if ($c.type -eq 'winsxs') { return 'Хранилище компонентов Windows (WinSxS)' }
     if ($c.type -eq 'dns') { return 'DNS-серверы и DNS-кэш' }
+    if ($c.type -eq 'appx') { return "Приложение $($c.name)" }
     if ($c.type -eq 'reserved') { return 'Зарезервированное хранилище Windows' }
     if ($c.type -eq 'lastaccess') { return 'NTFS → запись времени последнего доступа' }
     if ($c.type -eq 'trim') { return 'SSD → TRIM (DisableDeleteNotify)' }
     if ($c.type -eq 'tcp_lowlat') { return 'TCP → TcpAckFrequency и TCPNoDelay' }
     if ($c.type -eq 'boot') { return 'BCD → меню загрузки и анимация загрузки' }
+    if ($c.type -eq 'lowdisk') {
+        $di = Get-SysDiskInfo
+        if ($di.ok) { return "Уведомление о малом месте на диске (свободно $($di.freePct)% на $($env:SystemDrive))" }
+        return 'Уведомление о малом месте на диске'
+    }
     return "$($c.type)"
 }
 
@@ -1008,6 +1014,34 @@ function Get-BootInfo {
     return $o
 }
 
+$script:SysDiskInfo = $null
+function Get-SysDiskInfo {
+    if ($null -ne $script:SysDiskInfo) { return $script:SysDiskInfo }
+    $o = @{ ok = $false; freePct = 100; freeGB = 0; totalGB = 0 }
+    try {
+        $d = New-Object System.IO.DriveInfo($env:SystemDrive)
+        if ($d.IsReady) {
+            $total = [double]$d.TotalSize
+            $free = [double]$d.AvailableFreeSpace
+            if ($total -gt 0) {
+                $o.totalGB = [Math]::Round($total / 1GB, 1)
+                $o.freeGB = [Math]::Round($free / 1GB, 1)
+                $o.freePct = [int][Math]::Floor($free * 100 / $total)
+                $o.ok = $true
+            }
+        }
+    } catch { }
+    $script:SysDiskInfo = $o
+    return $o
+}
+
+function Get-LowDiskDesired {
+    $i = Get-SysDiskInfo
+    if (-not $i.ok) { return 1 }
+    if ($i.freePct -lt 10 -and $i.freeGB -lt 20) { return 0 }
+    return 1
+}
+
 function Get-CheckState($c) {
     if ($c.type -eq 'reg') {
         $r = Read-Reg $c.hive $c.path $c.name
@@ -1149,7 +1183,31 @@ function Get-CheckState($c) {
         }
         return 'off'
     }
+    if ($c.type -eq 'appx') {
+        $set = Get-AppxInstalled
+        if ($set.ContainsKey([string]$c.name)) { return 'on' }
+        return 'off'
+    }
+    if ($c.type -eq 'lowdisk') {
+        $r = Read-Reg 'HKLM' 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoLowDiskSpaceChecks'
+        $cur = 0
+        if ($r.found) { $cur = [int]$r.value }
+        if ($cur -eq (Get-LowDiskDesired)) { return 'off' }
+        return 'on'
+    }
     return 'absent'
+}
+
+function Get-AppxInstalled {
+    if ($null -ne $script:AppxCache) { return $script:AppxCache }
+    $set = @{}
+    try {
+        foreach ($p in @(Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue)) {
+            if ($p.Name) { $set[[string]$p.Name] = $true }
+        }
+    } catch { }
+    $script:AppxCache = $set
+    return $set
 }
 
 function Summarize($states) {
@@ -1549,6 +1607,22 @@ Remove-Item -LiteralPath $run -Force -ErrorAction SilentlyContinue
                     Emit @{ t = 'step'; id = $item.id; ok = $true; text = 'ставлю меню загрузки 3 секунды и убираю анимацию загрузки' }
                     $changed++
                 }
+                elseif ($c.type -eq 'lowdisk') {
+                    $path = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer'
+                    $r = Read-Reg 'HKLM' $path 'NoLowDiskSpaceChecks'
+                    $cur = 0; if ($r.found) { $cur = [int]$r.value }
+                    $want = Get-LowDiskDesired
+                    if ($cur -eq $want) { Emit @{ t = 'step'; id = $item.id; ok = $true; text = "уже настроено: $label" }; $skipped++; continue }
+                    $key = "reg|HKLM|$path|NoLowDiskSpaceChecks"
+                    if (-not (Has-Entry $bak $key)) {
+                        Add-Entry $bak @{ key = $key; type = 'reg'; hive = 'HKLM'; path = $path; name = 'NoLowDiskSpaceChecks'; existed = [bool]$r.found; value = $r.value; kind = 'dword' }
+                    }
+                    Write-Reg 'HKLM' $path 'NoLowDiskSpaceChecks' $want 'dword'
+                    $di = Get-SysDiskInfo
+                    if ($want -eq 0) { Emit @{ t = 'step'; id = $item.id; ok = $true; text = "места мало (свободно $($di.freePct)%, $($di.freeGB) ГБ из $($di.totalGB) ГБ) — уведомление оставлено включённым" } }
+                    else { Emit @{ t = 'step'; id = $item.id; ok = $true; text = "места достаточно (свободно $($di.freePct)%, $($di.freeGB) ГБ) — уведомление выключено" } }
+                    $changed++
+                }
                 elseif ($c.type -eq 'dns') {
                     $servers = @($c.servers | Where-Object { $_ })
                     if ($servers.Count -eq 0) { $servers = @('1.1.1.1', '1.0.0.1') }
@@ -1566,6 +1640,20 @@ Remove-Item -LiteralPath $run -Force -ErrorAction SilentlyContinue
                                 Add-Entry $bak @{ key = $key; type = 'dns'; index = $a.ifIndex; name = $a.Name; servers = @($cur); dhcp = ($cur.Count -eq 0) }
                             }
                             Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses $servers -ErrorAction Stop
+                            if ($c.doh) {
+                                foreach ($srv in $servers) {
+                                    try {
+                                        if (Get-Command Add-DnsClientDohServerAddress -ErrorAction SilentlyContinue) {
+                                            try { Add-DnsClientDohServerAddress -ServerAddress $srv -DohTemplate ([string]$c.doh) -AllowFallbackToUdp $true -AutoUpgrade $true -ErrorAction Stop | Out-Null }
+                                            catch {
+                                                if (Get-Command Set-DnsClientDohServerAddress -ErrorAction SilentlyContinue) {
+                                                    Set-DnsClientDohServerAddress -ServerAddress $srv -DohTemplate ([string]$c.doh) -AllowFallbackToUdp $true -AutoUpgrade $true -ErrorAction Stop | Out-Null
+                                                }
+                                            }
+                                        }
+                                    } catch { }
+                                }
+                            }
                             Emit @{ t = 'step'; id = $item.id; ok = $true; text = "ставлю DNS $($srvTxt): $($a.Name)" }
                             $left++
                         } catch {
@@ -1576,6 +1664,21 @@ Remove-Item -LiteralPath $run -Force -ErrorAction SilentlyContinue
                     try { ipconfig.exe /flushdns | Out-Null } catch { }
                     if ($left -gt 0) { $changed++; Emit @{ t = 'step'; id = $item.id; ok = $true; text = 'DNS-кэш очищен' } }
                     else { Emit @{ t = 'step'; id = $item.id; ok = $true; text = "уже настроено: $label" }; $skipped++ }
+                }
+                elseif ($c.type -eq 'appx') {
+                    $pk = @(Get-AppxPackage -AllUsers -Name $c.name -ErrorAction SilentlyContinue)
+                    if ($pk.Count -eq 0) { Emit @{ t = 'step'; id = $item.id; ok = $true; text = "нет в системе: $label" }; $skipped++; continue }
+                    foreach ($p in $pk) {
+                        try { Remove-AppxPackage -Package $p.PackageFullName -AllUsers -ErrorAction Stop }
+                        catch { Remove-AppxPackage -Package $p.PackageFullName -ErrorAction Stop }
+                    }
+                    try {
+                        $prov = @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $c.name -or $_.PackageName -like "$($c.name)*" })
+                        foreach ($pd in $prov) { try { Remove-AppxProvisionedPackage -Online -PackageName $pd.PackageName -ErrorAction Stop | Out-Null } catch { } }
+                    } catch { }
+                    $script:AppxCache = $null
+                    Emit @{ t = 'step'; id = $item.id; ok = $true; text = "удаляю приложение: $label" }
+                    $changed++
                 }
                 elseif ($c.type -eq 'cleanup') {
                     $freed = [long]0
@@ -1612,8 +1715,12 @@ Remove-Item -LiteralPath $run -Force -ErrorAction SilentlyContinue
                 Emit @{ t = 'step'; id = $item.id; ok = $false; text = "ошибка: $label — $($_.Exception.Message)" }
             }
         }
-        if ($changed -gt 0) { Save-Backup $bak; $changedItems++; $changedValues += $changed }
-        elseif (@($bak.entries).Count -gt 0 -and -not (Test-Path -LiteralPath (Backup-File $item.id))) { Save-Backup $bak }
+        $hasEntries = @($bak.entries).Count -gt 0
+        if ($changed -gt 0) {
+            if ($hasEntries) { Save-Backup $bak }
+            $changedItems++; $changedValues += $changed
+        }
+        elseif ($hasEntries -and -not (Test-Path -LiteralPath (Backup-File $item.id))) { Save-Backup $bak }
         Emit @{ t = 'item-done'; id = $item.id; changed = $changed; skipped = $skipped; failed = $failed }
     }
     $sw.Stop()
@@ -2107,6 +2214,261 @@ function Do-DeletePoint {
     }
 }
 
+function Do-DnsInfo {
+    $list = @()
+    try {
+        foreach ($a in @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })) {
+            $d = @(Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ })
+            $list += @{ name = [string]$a.Name; index = [int]$a.ifIndex; servers = @($d) }
+        }
+    } catch { }
+    Emit @{ t = 'result'; ok = $true; adapters = @($list) }
+}
+
+$script:StartupLocs = @(
+    @{ id = 'hklm_run'; hive = 'HKLM'; run = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Run'; approved = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'; label = 'Реестр · все пользователи' },
+    @{ id = 'hklm_run32'; hive = 'HKLM'; run = 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'; approved = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32'; label = 'Реестр · все пользователи (32 бит)' },
+    @{ id = 'hkcu_run'; hive = 'HKCU'; run = 'Software\Microsoft\Windows\CurrentVersion\Run'; approved = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'; label = 'Реестр · текущий пользователь' },
+    @{ id = 'hkcu_run32'; hive = 'HKCU'; run = 'Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'; approved = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32'; label = 'Реестр · текущий пользователь (32 бит)' }
+)
+
+function Get-ApprovedState([string]$hive, [string]$path, [string]$name) {
+    $en = $true
+    try {
+        $ak = (Get-Root $hive).OpenSubKey($path, $false)
+        if ($null -ne $ak) {
+            try {
+                $v = $ak.GetValue($name)
+                if ($v -is [byte[]] -and $v.Length -gt 0) { $en = (($v[0] -band 1) -eq 0) }
+            } finally { $ak.Close() }
+        }
+    } catch { }
+    return $en
+}
+
+function Get-StartupFile([string]$cmd) {
+    if (-not $cmd) { return '' }
+    $s = $cmd.Trim()
+    $p = ''
+    if ($s.StartsWith('"')) {
+        $i = $s.IndexOf('"', 1)
+        if ($i -gt 1) { $p = $s.Substring(1, $i - 1) }
+    } else {
+        $m = [regex]::Match($s, '^(.+?\.(exe|bat|cmd|com|vbs|js|lnk))(?=\s|$)', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        if ($m.Success) { $p = $m.Groups[1].Value }
+        else { $p = ($s -split '\s+')[0] }
+    }
+    try { $p = [Environment]::ExpandEnvironmentVariables($p) } catch { }
+    return $p
+}
+
+function Do-StartupList {
+    $out = @()
+    foreach ($loc in $script:StartupLocs) {
+        try {
+            $k = (Get-Root $loc.hive).OpenSubKey($loc.run, $false)
+            if ($null -eq $k) { continue }
+            try {
+                foreach ($n in @($k.GetValueNames())) {
+                    if (-not $n) { continue }
+                    $cmd = [string]$k.GetValue($n, '')
+                    $en = Get-ApprovedState $loc.hive $loc.approved $n
+                    $out += @{ id = "$($loc.id)|$n"; name = $n; command = $cmd; file = (Get-StartupFile $cmd); location = $loc.id; source = $loc.label; enabled = [bool]$en; kind = 'reg' }
+                }
+            } finally { $k.Close() }
+        } catch { }
+    }
+    $folders = @(
+        @{ folder = 'Startup'; hive = 'HKCU'; id = 'user_folder'; label = 'Папка автозагрузки пользователя'; approved = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder' },
+        @{ folder = 'CommonStartup'; hive = 'HKLM'; id = 'common_folder'; label = 'Общая папка автозагрузки'; approved = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder' }
+    )
+    foreach ($f in $folders) {
+        try {
+            $dir = [Environment]::GetFolderPath($f.folder)
+            if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { continue }
+            foreach ($file in @(Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction SilentlyContinue)) {
+                if ($file.Name -ieq 'desktop.ini') { continue }
+                $en = Get-ApprovedState $f.hive $f.approved $file.Name
+                $out += @{ id = "$($f.id)|$($file.Name)"; name = $file.Name; command = $file.FullName; file = $file.FullName; location = $f.id; source = $f.label; enabled = [bool]$en; kind = 'folder' }
+            }
+        } catch { }
+    }
+    Emit @{ t = 'result'; ok = $true; entries = @($out) }
+}
+
+function Do-StartupSet {
+    $name = [string]$job.name
+    $locId = [string]$job.location
+    $disable = [bool]$job.disable
+    if (-not $name) { Emit @{ t = 'result'; ok = $false; message = 'Не указана программа' }; return }
+    $hive = ''
+    $approved = ''
+    foreach ($loc in $script:StartupLocs) { if ($loc.id -eq $locId) { $hive = $loc.hive; $approved = $loc.approved } }
+    if ($locId -eq 'user_folder') { $hive = 'HKCU'; $approved = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder' }
+    if ($locId -eq 'common_folder') { $hive = 'HKLM'; $approved = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder' }
+    if (-not $approved) { Emit @{ t = 'result'; ok = $false; message = 'Неизвестный источник автозагрузки' }; return }
+    if ($hive -eq 'HKLM' -and -not (Test-Admin)) { Emit @{ t = 'result'; ok = $false; code = 'noadmin'; message = 'Нужны права администратора' }; return }
+    try {
+        $bytes = New-Object byte[] 12
+        if ($disable) { $bytes[0] = 3 } else { $bytes[0] = 2 }
+        $k = (Get-Root $hive).CreateSubKey($approved)
+        if ($null -eq $k) { throw 'не удалось открыть раздел автозагрузки' }
+        try { $k.SetValue($name, $bytes, [Microsoft.Win32.RegistryValueKind]::Binary) } finally { $k.Close() }
+    } catch {
+        Emit @{ t = 'result'; ok = $false; message = $_.Exception.Message }
+        return
+    }
+    if ($disable) { Emit @{ t = 'result'; ok = $true; message = "Автозагрузка выключена: $name" } }
+    else { Emit @{ t = 'result'; ok = $true; message = "Автозагрузка включена: $name" } }
+}
+
+function Do-Hardware {
+    $hw = @{}
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+        if ($null -ne $os) {
+            $inst = ''
+            try { if ($os.InstallDate) { $inst = ([datetime]$os.InstallDate).ToString('dd.MM.yyyy') } } catch { }
+            $hw.os = @{ caption = [string]$os.Caption; version = [string]$os.Version; build = [string]$os.BuildNumber; arch = [string]$os.OSArchitecture; install = $inst }
+        }
+    } catch { }
+    try {
+        $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+        if ($null -ne $cs) {
+            $hw.sys = @{ vendor = ([string]$cs.Manufacturer).Trim(); model = ([string]$cs.Model).Trim(); ramGB = [Math]::Round([double]$cs.TotalPhysicalMemory / 1GB, 1) }
+        }
+    } catch { }
+    try {
+        $cpu = @(Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue)
+        if ($cpu.Count -gt 0 -and $cpu[0]) {
+            $c = $cpu[0]
+            $hw.cpu = @{ name = ([string]$c.Name).Trim(); cores = [int]$c.NumberOfCores; threads = [int]$c.NumberOfLogicalProcessors; mhz = [int]$c.MaxClockSpeed }
+        }
+    } catch { }
+    try {
+        $bb = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue
+        if ($null -ne $bb) { $hw.board = @{ vendor = ([string]$bb.Manufacturer).Trim(); model = ([string]$bb.Product).Trim() } }
+    } catch { }
+    try {
+        $bios = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue
+        if ($null -ne $bios) {
+            $bd = ''
+            try { if ($bios.ReleaseDate) { $bd = ([datetime]$bios.ReleaseDate).ToString('dd.MM.yyyy') } } catch { }
+            $hw.bios = @{ version = ([string]$bios.SMBIOSBIOSVersion).Trim(); date = $bd }
+        }
+    } catch { }
+    try {
+        $mods = @()
+        foreach ($m in @(Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue)) {
+            $mods += @{ capGB = [Math]::Round([double]$m.Capacity / 1GB, 1); speed = [int]$m.Speed; maker = ([string]$m.Manufacturer).Trim() }
+        }
+        $slots = 0
+        try {
+            foreach ($arr in @(Get-CimInstance Win32_PhysicalMemoryArray -ErrorAction SilentlyContinue)) { $slots += [int]$arr.MemoryDevices }
+        } catch { }
+        $hw.ram = @{ modules = @($mods); slots = $slots }
+    } catch { }
+    try {
+        $gpus = @()
+        foreach ($g in @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue)) {
+            $gpus += @{ name = ([string]$g.Name).Trim(); driver = [string]$g.DriverVersion }
+        }
+        $hw.gpu = @($gpus)
+    } catch { }
+    try {
+        $disks = @()
+        foreach ($d in @(Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue)) {
+            $disks += @{ model = ([string]$d.Model).Trim(); sizeGB = [Math]::Round([double]$d.Size / 1GB, 0); iface = [string]$d.InterfaceType }
+        }
+        $hw.disks = @($disks)
+    } catch { }
+    try {
+        $drives = @()
+        foreach ($v in @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction SilentlyContinue)) {
+            $drives += @{ letter = [string]$v.DeviceID; totalGB = [Math]::Round([double]$v.Size / 1GB, 1); freeGB = [Math]::Round([double]$v.FreeSpace / 1GB, 1) }
+        }
+        $hw.drives = @($drives)
+    } catch { }
+    Emit @{ t = 'result'; ok = $true; hw = $hw }
+}
+
+function Get-PowerSchemes {
+    $schemes = @(); $active = ''
+    try {
+        $res = Get-Native 'powercfg.exe' '/list'
+        foreach ($ln in ([string]$res.out -split "`r?`n")) {
+            $m = [regex]::Match($ln, '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s+\((.*?)\)')
+            if (-not $m.Success) { continue }
+            $g = $m.Groups[1].Value.ToLower()
+            $isAct = $ln.Contains('*')
+            if ($isAct) { $active = $g }
+            $schemes += @{ guid = $g; name = $m.Groups[2].Value; active = [bool]$isAct }
+        }
+    } catch { }
+    return @{ schemes = @($schemes); active = $active }
+}
+
+function Do-PowerInfo {
+    $ps = Get-PowerSchemes
+    $prog = @(); $armed = @()
+    try { $prog = @((Get-Native 'powercfg.exe' '/devicequery wake_programmable').out -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } catch { }
+    try { $armed = @((Get-Native 'powercfg.exe' '/devicequery wake_armed').out -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } catch { }
+    $devices = @()
+    foreach ($d in $prog) {
+        if (-not $d) { continue }
+        $devices += @{ name = [string]$d; wake = ($armed -contains [string]$d) }
+    }
+    Emit @{ t = 'result'; ok = $true; schemes = @($ps.schemes); active = [string]$ps.active; devices = @($devices); admin = (Test-Admin) }
+}
+
+function Do-PowerSet {
+    if (-not (Test-Admin)) { Emit @{ t = 'result'; ok = $false; code = 'noadmin'; message = 'Нужны права администратора' }; return }
+    $target = ([string]$job.target).ToLower()
+    $map = @{
+        'balanced' = '381b4222-f694-41f0-9685-ff5bb260df2e'
+        'high' = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
+        'saver' = 'a1841308-3541-4fab-bc81-f71556f20b4a'
+    }
+    $guid = ''
+    if ($target -eq 'ultimate') {
+        $res = Get-Native 'powercfg.exe' '-duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61'
+        $m = [regex]::Match([string]$res.out, '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})')
+        if ($m.Success) { $guid = $m.Groups[1].Value.ToLower() }
+        if (-not $guid) { Emit @{ t = 'result'; ok = $false; message = 'Windows не дала создать схему максимальной производительности' }; return }
+    } else {
+        $guid = [string]$map[$target]
+    }
+    if (-not $guid) { Emit @{ t = 'result'; ok = $false; message = 'Неизвестная схема электропитания' }; return }
+    $res = Get-Native 'powercfg.exe' ("/setactive $guid")
+    if ([int]$res.code -ne 0) {
+        $msg = ([string]$res.out).Trim()
+        if (-not $msg) { $msg = "powercfg завершился с кодом $($res.code)" }
+        Emit @{ t = 'result'; ok = $false; message = $msg }
+        return
+    }
+    $ps = Get-PowerSchemes
+    $nm = ''
+    foreach ($s in @($ps.schemes)) { if ($s.guid -eq $guid) { $nm = [string]$s.name } }
+    Emit @{ t = 'result'; ok = $true; guid = $guid; name = $nm; message = ("Схема электропитания: " + $nm) }
+}
+
+function Do-WakeSet {
+    if (-not (Test-Admin)) { Emit @{ t = 'result'; ok = $false; code = 'noadmin'; message = 'Нужны права администратора' }; return }
+    $dev = ([string]$job.device).Replace('"', '').Trim()
+    if (-not $dev) { Emit @{ t = 'result'; ok = $false; message = 'Не указано устройство' }; return }
+    $arg = '/devicedisablewake "' + $dev + '"'
+    if ([bool]$job.enable) { $arg = '/deviceenablewake "' + $dev + '"' }
+    $res = Get-Native 'powercfg.exe' $arg
+    if ([int]$res.code -ne 0) {
+        $msg = ([string]$res.out).Trim()
+        if (-not $msg) { $msg = "powercfg завершился с кодом $($res.code)" }
+        Emit @{ t = 'result'; ok = $false; message = $msg }
+        return
+    }
+    if ([bool]$job.enable) { Emit @{ t = 'result'; ok = $true; message = "Устройство снова может будить компьютер: $dev" } }
+    else { Emit @{ t = 'result'; ok = $true; message = "Устройство больше не будит компьютер: $dev" } }
+}
+
 try {
     switch ($job.mode) {
         'scan' { Do-Scan }
@@ -2120,6 +2482,13 @@ try {
         'mem-info' { Do-MemInfo }
         'pagefile-set' { Do-PagefileSet }
         'diag' { Do-Diag }
+        'dns-info' { Do-DnsInfo }
+        'startup-list' { Do-StartupList }
+        'startup-set' { Do-StartupSet }
+        'hardware' { Do-Hardware }
+        'power-info' { Do-PowerInfo }
+        'power-set' { Do-PowerSet }
+        'wake-set' { Do-WakeSet }
         default { Emit @{ t = 'fatal'; message = "неизвестный режим: $($job.mode)" } }
     }
 } catch {

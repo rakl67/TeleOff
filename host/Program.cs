@@ -214,7 +214,7 @@ namespace TeleOff
                 await web.EnsureCoreWebView2Async(env);
                 var c = web.CoreWebView2;
                 core = c;
-                c.Settings.AreDefaultContextMenusEnabled = true;
+                c.Settings.AreDefaultContextMenusEnabled = false;
                 c.Settings.IsZoomControlEnabled = false;
                 c.Settings.IsStatusBarEnabled = false;
                 c.Settings.IsBuiltInErrorPageEnabled = false;
@@ -322,6 +322,13 @@ namespace TeleOff
                     try { Directory.CreateDirectory(Program.BackupDir); Process.Start("explorer.exe", "\"" + Program.BackupDir + "\""); } catch { }
                     Reply(rid, true);
                     break;
+                case "revealPath":
+                    {
+                        string rp = args.ContainsKey("path") ? Convert.ToString(args["path"]) : "";
+                        bool rok = RevealPath(rp);
+                        Reply(rid, ResultDict(rok, rok ? null : "путь не найден"));
+                        break;
+                    }
                 case "win":
                     string a = args.ContainsKey("a") ? Convert.ToString(args["a"]) : "";
                     DoWin(a);
@@ -796,6 +803,66 @@ namespace TeleOff
                 else if (action == "junk-clean") { job["mode"] = "junk-clean"; job["backupDir"] = Program.BackupDir; }
                 else if (action == "mem-info") { job["mode"] = "mem-info"; job["backupDir"] = Program.BackupDir; }
                 else if (action == "pagefile-set") { job["mode"] = "pagefile-set"; job["backupDir"] = Program.BackupDir; }
+                else if (action == "dns-info") { job["mode"] = "dns-info"; job["backupDir"] = Program.BackupDir; }
+                else if (action == "dns-custom")
+                {
+                    var srv = new List<string>();
+                    if (req.ContainsKey("servers") && req["servers"] is ArrayList)
+                    {
+                        foreach (object o in (ArrayList)req["servers"])
+                        {
+                            string s = Convert.ToString(o).Trim();
+                            if (s.Length > 0 && !srv.Contains(s)) srv.Add(s);
+                        }
+                    }
+                    if (srv.Count == 0) { Reply(rid, ResultDict(false, "не указаны DNS-серверы")); return; }
+                    foreach (string s in srv)
+                    {
+                        System.Net.IPAddress ip;
+                        if (!System.Net.IPAddress.TryParse(s, out ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+                        {
+                            Reply(rid, ResultDict(false, "неверный адрес DNS: " + s));
+                            return;
+                        }
+                    }
+                    if (srv.Count > 2) srv = srv.GetRange(0, 2);
+                    var item = new Dictionary<string, object>();
+                    item["id"] = "dns_custom";
+                    item["title"] = "Свои DNS-серверы (" + string.Join(", ", srv.ToArray()) + ")";
+                    var chk = new Dictionary<string, object>();
+                    chk["type"] = "dns";
+                    chk["servers"] = srv;
+                    chk["label"] = "DNS: " + string.Join(", ", srv.ToArray());
+                    string doh = req.ContainsKey("doh") ? Convert.ToString(req["doh"]).Trim() : "";
+                    if (doh.Length > 0 && doh.StartsWith("https://")) chk["doh"] = doh;
+                    var chks = new ArrayList();
+                    chks.Add(chk);
+                    item["checks"] = chks;
+                    var arr = new ArrayList();
+                    arr.Add(item);
+                    job["mode"] = "apply"; job["items"] = arr; job["backupDir"] = Program.BackupDir;
+                }
+                else if (action == "startup-list") { job["mode"] = "startup-list"; }
+                else if (action == "startup-set")
+                {
+                    job["mode"] = "startup-set";
+                    job["name"] = req.ContainsKey("name") ? Convert.ToString(req["name"]) : "";
+                    job["location"] = req.ContainsKey("location") ? Convert.ToString(req["location"]) : "";
+                    job["disable"] = req.ContainsKey("disable") && req["disable"] is bool && (bool)req["disable"];
+                }
+                else if (action == "hardware") { job["mode"] = "hardware"; }
+                else if (action == "power-info") { job["mode"] = "power-info"; }
+                else if (action == "power-set")
+                {
+                    job["mode"] = "power-set";
+                    job["target"] = req.ContainsKey("target") ? Convert.ToString(req["target"]) : "";
+                }
+                else if (action == "wake-set")
+                {
+                    job["mode"] = "wake-set";
+                    job["device"] = req.ContainsKey("device") ? Convert.ToString(req["device"]) : "";
+                    job["enable"] = req.ContainsKey("enable") && req["enable"] is bool && (bool)req["enable"];
+                }
                 else if (action == "diag")
                 {
                     job["mode"] = "diag";
@@ -862,6 +929,30 @@ namespace TeleOff
             rd["error"] = error;
             rd["events"] = evList;
             Reply(rid, rd);
+        }
+
+        bool RevealPath(string path)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(path)) return false;
+                path = path.Trim().Trim('"');
+                string arg = null;
+                if (Directory.Exists(path)) arg = "\"" + path + "\"";
+                else if (File.Exists(path)) arg = "/select,\"" + path + "\"";
+                else
+                {
+                    string dir = Path.GetDirectoryName(path);
+                    if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) arg = "\"" + dir + "\"";
+                }
+                if (arg == null) return false;
+                var psi = new ProcessStartInfo("explorer.exe", arg);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                Process.Start(psi);
+                return true;
+            }
+            catch { return false; }
         }
 
         Dictionary<string, object> RebootPc()
