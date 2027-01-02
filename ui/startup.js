@@ -27,7 +27,7 @@ async function loadStartup() {
 
 function startupRow(e) {
   const busy = ST.busy === e.id;
-  const dis = busy || S.running || ST.loading;
+  const dis = busy || ST.loading;
   return `<div class="item glass glass--lite ${e.enabled ? 'is-on' : ''}">
     <div class="item-row">
       <label class="switch" title="${e.enabled ? 'Выключить автозагрузку' : 'Включить автозагрузку'}">
@@ -77,7 +77,7 @@ function renderStartup(anim) {
 }
 
 async function startupToggle(id, checked) {
-  if (ST.busy || S.running) return;
+  if (ST.busy) return;
   const e = ST.entries.find((x) => x.id === id);
   if (!e) return;
   const disable = !checked;

@@ -790,6 +790,24 @@ html.wv .topbar { -webkit-app-region: no-drag; }
 
 .fade-num { transition: color .2s; }
 
+.save-bar { position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); z-index: 60; width: min(700px, calc(100vw - 40px)); }
+.save-bar[hidden] { display: none; }
+.save-bar-in {
+  display: flex; align-items: center; gap: 14px; padding: 12px 14px 12px 18px;
+  border-radius: 18px; background: rgba(18, 13, 36, .97);
+  border: 1px solid rgba(139, 109, 255, .6);
+  box-shadow: 0 18px 48px -12px rgba(0, 0, 0, .95), 0 0 32px -8px rgba(110, 80, 255, .7);
+  animation: saveBarIn .22s cubic-bezier(.2, .8, .2, 1);
+}
+.save-bar-t { flex: 1; min-width: 0; }
+.save-bar-t b { display: block; font-size: 13px; font-weight: 700; color: var(--ink); }
+.save-bar-t span { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; line-height: 1.35; }
+.save-bar-btns { display: flex; gap: 8px; flex: 0 0 auto; }
+.save-btn { min-width: 132px; justify-content: center; }
+.tag.pending { color: var(--violet-soft); background: rgba(167, 139, 250, .16); border-color: rgba(167, 139, 250, .42); }
+.item.is-pending { border-color: rgba(167, 139, 250, .38); }
+@keyframes saveBarIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
 .junk-hero { padding: 18px 22px 16px; overflow: visible; }
 .junk-hero-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .junk-total-wrap { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
@@ -1169,3 +1187,9 @@ html.wv .topbar { -webkit-app-region: no-drag; }
 .pw-scheme.active span { color: var(--violet-soft); }
 .pw-scheme:disabled { opacity: .65; }
 @media (max-width: 720px) { .pw-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.bk-row { flex-wrap: wrap; align-items: flex-start; row-gap: 9px; }
+.bk-row .rb-t b { white-space: normal; }
+.bk-row .tag { margin-top: 2px; }
+.bk-btns { display: flex; align-items: center; gap: 6px; width: 100%; margin-left: 38px; }
+.bk-btns .btn { flex: 1; justify-content: center; }

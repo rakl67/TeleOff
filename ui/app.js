@@ -62,6 +62,8 @@ const S = {
   gpu: { vendor: 'unknown', names: [] },
   bootTime: 0,
   backupAt: new Map(),
+  pending: new Map(),
+  inlineRun: false,
   update: null,
   updateDismissed: '',
   updating: false,
@@ -102,9 +104,7 @@ async function init() {
   render();
   requestAnimationFrame(gaugeLoop);
   checkForUpdate();
-  if (S.backups.length) {
-    silentScan().then(() => { refreshReverted(); if (S.view.name === 'home') render(); }).catch(() => {});
-  }
+  S.scanPromise = silentScan(snapshotIds()).then(() => { refreshReverted(); ensureInitialBackup(); if (S.view.name === 'home') render(); }).catch(() => {});
 }
 
 const STATE_LABEL = { on: 'включено', off: 'уже выключено', absent: 'не найдено в системе' };
@@ -148,6 +148,22 @@ function render() {
   else if (v.name === 'startup') renderStartup(anim);
   else if (v.name === 'hardware') renderHw(anim);
   else renderRollback(anim);
+  renderSaveBar();
+}
+
+function renderSaveBar() {
+  const bar = document.getElementById('saveBar');
+  if (!bar) return;
+  const n = S.pending ? S.pending.size : 0;
+  if (!n) { bar.hidden = true; bar.innerHTML = ''; return; }
+  bar.hidden = false;
+  bar.innerHTML = `<div class="save-bar-in">
+    <div class="save-bar-t"><b>Несохранённые изменения: ${n}</b><span>Пока не нажмёте «Сохранить», Windows ничего не изменит. Закроете TeleOff — настройки не применятся.</span></div>
+    <div class="save-bar-btns">
+      <button class="btn btn-ghost" data-act="save-cancel" ${S.running ? 'disabled' : ''}>Отменить</button>
+      <button class="btn btn-primary save-btn" data-act="save-pending" ${S.running ? 'disabled' : ''}>${I.check}Сохранить</button>
+    </div>
+  </div>`;
 }
 
 function renderAdminPill() {
@@ -172,7 +188,7 @@ function renderSidebar() {
     html += `<button class="nav-item ${S.view.name === 'section' && S.view.id === sec.id ? 'active' : ''}" data-nav="sec:${sec.id}"><span class="ico">${SEC_ICON[sec.id] || I.pulse}</span>${esc(sec.title)}${badge}</button>`;
   }
   html += '<div class="nav-label">Система</div>';
-  html += `<button class="nav-item ${S.view.name === 'rollback' ? 'active' : ''}" data-nav="rollback"><span class="ico">${I.undo}</span>Откат и точки${S.backups.length ? `<span class="cnt warn">${S.backups.length}</span>` : ''}</button>`;
+  html += `<button class="nav-item ${S.view.name === 'rollback' ? 'active' : ''}" data-nav="rollback"><span class="ico">${I.undo}</span>Бэкапы и точки${BAK.list.length ? `<span class="cnt warn">${BAK.list.length}</span>` : ''}</button>`;
   html += '<div class="sidebar-spacer"></div>';
 
   let rc, rt;
@@ -251,7 +267,7 @@ function renderHome(anim) {
   const actions = S.running
     ? `<button class="btn btn-primary btn-block" disabled><span class="spinner"></span>Работаю…</button>`
     : `<button class="btn btn-primary btn-block" data-act="disable" ${c.on === 0 && scanned ? 'disabled' : ''}>${I.power}Выключить найденное${c.on ? ` (${c.on})` : ''}</button>
-       <button class="btn btn-ghost btn-block" data-act="revert-all" ${S.backups.length === 0 ? 'disabled' : ''}>${I.undo}Вернуть всё как было${S.backups.length ? ` (${S.backups.length})` : ''}</button>`;
+       <button class="btn btn-ghost btn-block" data-nav="rollback">${I.undo}Бэкапы и точки${BAK.list.length ? ` (${BAK.list.length})` : ''}</button>`;
 
   let gateCls = '', gateIco = I.shield, gateTitle = 'Точка восстановления ещё не создана', gateSub = 'TeleOff попросит создать её перед первым изменением. Откатить можно будет и через сохранённые значения.';
   if (S.restore.created) {
@@ -351,18 +367,22 @@ function renderSection(secId, anim) {
 
   const cards = list.map((it) => {
     const st = S.status[it.id];
-    const on = st && st.state === 'on';
     const known = !!st;
+    const curOn = !!(st && st.state === 'on');
+    const pend = builtin ? undefined : S.pending.get(it.id);
+    const on = pend !== undefined ? pend : curOn;
+    const pending = pend !== undefined && pend !== curOn;
     const backed = !!(st && st.backedUp);
     const verTag = known && st.verified === true ? '<span class="tag verified">подтверждено</span>' : (known && st.verified === false ? '<span class="tag vfail">не подтвердилось</span>' : '');
     const reboot = needsReboot(it, st);
     const open = S.open.has(it.id);
-    const canToggle = known && !S.running && !builtin && (on || st.state === 'off');
+    const canToggle = known && !S.running && !builtin && (curOn || st.state === 'off');
     const titleAttr = !known ? 'Сначала запустите сканирование на главной' : (on ? (opt ? 'Оптимизировать' : 'Выключить') : (backed ? 'Вернуть как было' : 'Включить обратно'));
 
     let tag = '<span class="tag">не проверено</span>';
     if (known) {
-      if (on) tag = `<span class="tag on">${opt ? 'Можно улучшить' : (builtin ? 'Установлено' : 'Включено')}</span>`;
+      if (pending) tag = `<span class="tag changed pending">${pend ? (opt ? 'Будет возвращено' : 'Будет включено') : (opt ? 'Будет оптимизировано' : 'Будет выключено')}</span>`;
+      else if (curOn) tag = `<span class="tag on">${opt ? 'Можно улучшить' : (builtin ? 'Установлено' : 'Включено')}</span>`;
       else if (backed) tag = `<span class="tag changed">${opt ? 'Оптимизировано TeleOff' : 'Выключено TeleOff'}</span>`;
       else if (st.state === 'off') tag = `<span class="tag off">${opt ? 'Уже оптимизировано' : (builtin ? 'Уже удалено' : 'Уже выключено')}</span>`;
       else tag = '<span class="tag absent">Нет в системе</span>';
@@ -375,7 +395,7 @@ function renderSection(secId, anim) {
          </div>`
       : '';
 
-    return `<div class="item glass glass--lite ${on ? 'is-on' : ''}">
+    return `<div class="item glass glass--lite ${on ? 'is-on' : ''}${pending ? ' is-pending' : ''}">
       <div class="item-row">
         ${builtin ? `<span class="item-appico">${I.trash}</span>` : `<label class="switch" title="${titleAttr}">
           <input type="checkbox" data-toggle="${it.id}" ${on ? 'checked' : ''} ${canToggle ? '' : 'disabled'}>
@@ -432,52 +452,236 @@ function renderSection(secId, anim) {
   if (secId === 'network') ensureDnsPanel();
 }
 
+const BAK = { loaded: false, loading: false, list: [], error: '', busy: '' };
+
+function snapshotIds() {
+  return S.items.filter((it) => it.section !== 'builtin' && it.id !== 'winsxs_cleanup').map((it) => it.id);
+}
+
+function snapshotStates() {
+  const states = {};
+  for (const id of snapshotIds()) {
+    const it = S.byId.get(id);
+    if (!it || it.section === 'builtin' || id === 'winsxs_cleanup') continue;
+    const st = S.status[id];
+    if (!st) continue;
+    if (st.state === 'on' || st.state === 'off') states[id] = st.state;
+  }
+  return states;
+}
+
+function sameStates(a, b) {
+  const ka = Object.keys(a || {});
+  const kb = Object.keys(b || {});
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) if (a[k] !== b[k]) return false;
+  return true;
+}
+
+async function loadSnapshots() {
+  if (BAK.loading) return;
+  BAK.loading = true;
+  let res = null;
+  try { res = await window.teleoff.listSnapshots(); } catch (e) { res = null; }
+  BAK.loading = false;
+  BAK.loaded = true;
+  if (Array.isArray(res)) { BAK.list = res; BAK.error = ''; }
+  else { BAK.error = 'Не удалось загрузить список бэкапов'; }
+  if (S.view.name === 'rollback') renderRollback(false);
+  renderSidebar();
+}
+
+async function ensureInitialBackup() {
+  let list = null;
+  try { list = await window.teleoff.listSnapshots(); } catch (e) { return; }
+  if (!Array.isArray(list)) return;
+  BAK.list = list;
+  BAK.loaded = true;
+  if (list.length) { renderSidebar(); return; }
+  const states = snapshotStates();
+  if (!Object.keys(states).length) return;
+  try {
+    const r = await window.teleoff.createSnapshot('До оптимизации', states, true);
+    if (r && r.ok) {
+      BAK.list = await window.teleoff.listSnapshots();
+      renderSidebar();
+      if (S.view.name === 'rollback') renderRollback(false);
+    }
+  } catch (e) { }
+}
+
+async function autoSnapshot(name) {
+  if (S.scanPromise) { try { await S.scanPromise; } catch (e) { } }
+  const states = snapshotStates();
+  if (!Object.keys(states).length) return;
+  try {
+    let list = BAK.loaded ? BAK.list : await window.teleoff.listSnapshots();
+    if (!Array.isArray(list)) list = [];
+    if (list.length && sameStates(list[0].states || {}, states)) return;
+    const r = await window.teleoff.createSnapshot(name, states, true);
+    if (r && r.ok && BAK.loaded) await loadSnapshots();
+  } catch (e) { }
+}
+
+async function createBackupManual() {
+  if (S.running || BAK.busy) return;
+  if (!(await requireAdmin())) return;
+  const states = snapshotStates();
+  if (!Object.keys(states).length) { toast('Сначала просканируйте систему'); return; }
+  const name = 'Бэкап · ' + fmtDate(new Date().toISOString());
+  let r = null;
+  try { r = await window.teleoff.createSnapshot(name, states, false); } catch (e) { r = null; }
+  if (r && r.ok) { BAK.loaded = true; await loadSnapshots(); toast('Бэкап создан'); }
+  else toast('Не удалось создать бэкап');
+}
+
+async function exportBackup(id) {
+  if (S.running || BAK.busy) return;
+  let r = null;
+  try { r = await window.teleoff.exportSnapshot(id); } catch (e) { r = { ok: false, error: String(e) }; }
+  if (r && r.ok) toast('Бэкап сохранён в файл');
+  else if (r && !r.canceled) toast((r && r.error) || 'Не удалось сохранить бэкап');
+}
+
+async function importBackup() {
+  if (S.running || BAK.busy) return;
+  let r = null;
+  try { r = await window.teleoff.importSnapshot(); } catch (e) { r = { ok: false, error: String(e) }; }
+  if (r && r.ok) { BAK.loaded = true; await loadSnapshots(); toast('Бэкап загружен — нажмите «Применить»'); }
+  else if (r && !r.canceled) toast((r && r.error) || 'Не удалось загрузить бэкап');
+}
+
+async function deleteBackup(id) {
+  if (S.running || BAK.busy) return;
+  const snap = (BAK.list || []).find((b) => b.id === id);
+  const name = snap ? (snap.name || 'Бэкап') : 'Бэкап';
+  const ok = await new Promise((resolve) => {
+    openModal(`<div class="dialog glass">
+      <div class="dialog-ico">${I.trash}</div>
+      <h2>Удалить бэкап?</h2>
+      <p>«${esc(name)}» исчезнет из списка. Настройки компьютера при этом не изменятся.</p>
+      <div class="dialog-actions"><button class="btn btn-ghost" data-c="cancel">Отмена</button><button class="btn btn-danger" data-c="ok">Удалить</button></div>
+    </div>`, (act) => { resolve(act === 'ok'); return true; });
+  });
+  if (!ok) return;
+  let r = null;
+  try { r = await window.teleoff.deleteSnapshot(id); } catch (e) { r = { ok: false }; }
+  if (r && r.ok) { await loadSnapshots(); toast('Бэкап удалён'); }
+  else toast('Не удалось удалить бэкап');
+}
+
+function showRebootPrompt(list) {
+  if (!list.length) return;
+  openModal(`<div class="dialog glass">
+    <div class="dialog-ico">${I.restart}</div>
+    <h2>Нужна перезагрузка</h2>
+    <p>Часть настроек заработает после перезагрузки Windows: ${list.length} ${plural(list.length, 'пункт', 'пункта', 'пунктов')}. Можно перезагрузить компьютер сейчас или нажать «Позже».</p>
+    <div class="dialog-actions"><button class="btn btn-ghost" data-c="later">Позже</button><button class="btn btn-primary" data-c="reboot">${I.restart}Перезагрузить сейчас</button></div>
+  </div>`, (act) => {
+    if (act === 'reboot') { rebootNow(); return true; }
+    if (act === 'later') { toast('Перезагрузите компьютер позже — изменения заработают после перезагрузки'); return true; }
+    return true;
+  });
+}
+
+async function applyBackup(id) {
+  if (S.running || BAK.busy) return;
+  const snap = (BAK.list || []).find((b) => b.id === id);
+  if (!snap) return;
+  if (!(await requireAdmin())) return;
+  const states = snap.states || {};
+  const ids = Object.keys(states).filter((x) => S.byId.has(x) && S.byId.get(x).section !== 'builtin' && x !== 'winsxs_cleanup');
+  if (!ids.length) { toast('В бэкапе нет настроек'); return; }
+  BAK.busy = id;
+  renderRollback(false);
+  if (S.scanPromise) { try { await S.scanPromise; } catch (e) { } }
+  const applyIds = [], revertIds = [];
+  for (const id2 of ids) {
+    const it = S.byId.get(id2);
+    if (!it || it.section === 'builtin') continue;
+    const st = S.status[id2];
+    if (!st || st.state === 'absent') continue;
+    const curOn = st.state === 'on';
+    const wantOn = states[id2] === 'on';
+    if (wantOn === curOn) continue;
+    if (wantOn) revertIds.push(id2); else applyIds.push(id2);
+  }
+  if (!applyIds.length && !revertIds.length) {
+    BAK.busy = '';
+    if (S.view.name === 'rollback') renderRollback(false);
+    toast('Настройки уже совпадают с бэкапом');
+    return;
+  }
+  await autoSnapshot('Перед применением бэкапа · ' + fmtDate(new Date().toISOString()));
+  const steps = [];
+  if (applyIds.length) steps.push({ action: 'apply', ids: applyIds });
+  if (revertIds.length) steps.push({ action: 'revert', ids: revertIds });
+  await runSequence(steps, { returnView: S.view, toast: (ok) => ok ? 'Бэкап применён' : 'Завершено с ошибками' });
+  BAK.busy = '';
+  await loadSnapshots();
+  render();
+  const rebootList = S.items.filter((it) => needsReboot(it, S.status[it.id]));
+  if (rebootList.length) showRebootPrompt(rebootList);
+}
+
 function renderRollback(anim) {
-  const baks = S.backups;
+  if (!BAK.loaded && !BAK.loading) loadSnapshots();
+  if (!S.pointsLoaded && !S.pointsLoading) loadPoints();
+  const snaps = BAK.list || [];
   const pts = S.points;
-  const totalValues = baks.reduce((a, b) => a + (b.entries || 0), 0);
-  const bakNote = baks.length
-    ? `Вернёт только то, что выключил TeleOff: ${totalValues} ${plural(totalValues, 'значение', 'значения', 'значений')} в ${baks.length} ${plural(baks.length, 'пункте', 'пунктах', 'пунктах')}. Сразу, без перезагрузки.`
-    : 'Вернёт только то, что выключил TeleOff. Сразу, без перезагрузки.';
-  const bakHtml = baks.length
-    ? baks.map((b) => `<div class="rb-row">
-        <span class="rb-ic">${I.undo}</span>
-        <div class="rb-t"><b title="${esc(b.title || b.id)}">${esc(b.title || b.id)}</b><span>${b.entries} ${plural(b.entries, 'значение', 'значения', 'значений')} · ${fmtDate(b.appliedAt)}</span></div>
-        <button class="btn btn-ghost btn-sm" data-revert-one="${esc(b.id)}" ${S.running ? 'disabled' : ''}>Вернуть</button>
-      </div>`).join('')
-    : `<div class="rb-empty">${I.shield}<span>Изменений от TeleOff пока нет. Когда что-нибудь выключишь, здесь появится кнопка «Вернуть» — она вернёт только изменённые пункты.</span></div>`;
+  const busy = S.running || !!BAK.busy;
+  const bakHtml = snaps.length
+    ? snaps.map((b) => {
+      const st = b.states || {};
+      const total = Object.keys(st).length;
+      const offN = Object.keys(st).filter((k) => st[k] === 'off').length;
+      const nm = b.name || 'Бэкап';
+      const isBusy = BAK.busy === b.id;
+      return `<div class="rb-row bk-row">
+        <span class="rb-ic">${I.shield}</span>
+        <div class="rb-t"><b title="${esc(nm)}">${esc(nm)}</b><span>${esc(fmtDate(b.createdAt))} · выключено: ${offN} из ${total}</span></div>
+        ${b.auto ? '<span class="tag">авто</span>' : ''}
+        <div class="bk-btns">
+          <button class="btn btn-primary btn-sm" data-bk-apply="${esc(b.id)}" ${busy ? 'disabled' : ''}>${isBusy ? '<span class="spinner"></span>Применяю…' : 'Применить'}</button>
+          <button class="btn btn-ghost btn-sm" data-bk-export="${esc(b.id)}" ${busy ? 'disabled' : ''} title="Сохранить бэкап в файл, чтобы передать другу">В файл</button>
+          <button class="btn btn-ghost btn-sm" data-bk-del="${esc(b.id)}" ${busy ? 'disabled' : ''}>Удалить</button>
+        </div>
+      </div>`;
+    }).join('')
+    : `<div class="rb-empty">${I.shield}<span>${BAK.error ? esc(BAK.error) : (BAK.loaded ? 'Бэкапов пока нет. Первый бэкап «До оптимизации» создаётся сам при запуске. Нажмите «Создать бэкап», чтобы сохранить текущие настройки.' : 'Загружаю список…')}</span></div>`;
 
   const ptsHtml = pts.length
     ? pts.map((p) => {
       const mine = /teleoff/i.test(p.desc || '');
       const title = mine ? 'Перед отключением телеметрии' : (p.desc || 'Точка восстановления');
-      const canDelete = true;
-      return `<div class="rb-pt${mine ? ' mine' : ''}"><span class="rb-dot"></span><div class="rb-t"><b title="${esc(p.desc || '')}">${esc(title)}</b><span>${esc(p.time)}${p.protected ? ' · защищена' : ''}</span></div>${mine ? '<span class="tag changed">TeleOff</span>' : ''}${canDelete ? `<button class="btn btn-ghost btn-sm" data-delete-point="${p.seq}" ${S.running ? 'disabled' : ''}>Удалить</button>` : ''}</div>`;
+      return `<div class="rb-pt${mine ? ' mine' : ''}"><span class="rb-dot"></span><div class="rb-t"><b title="${esc(p.desc || '')}">${esc(title)}</b><span>${esc(p.time)}${p.protected ? ' · защищена' : ''}</span></div>${mine ? '<span class="tag changed">TeleOff</span>' : ''}<button class="btn btn-ghost btn-sm" data-delete-point="${p.seq}" ${S.running ? 'disabled' : ''}>Удалить</button></div>`;
     }).join('')
     : `<div class="rb-empty">${I.clock}<span>${S.pointsLoaded ? 'Точек восстановления нет. Их создаёт сама Windows или TeleOff перед изменениями.' : 'Загружаю список…'}</span></div>`;
 
   $('#main').innerHTML = `<div class="view${anim ? ' anim' : ''}">
     <div class="page-head">
       <div>
-        <div class="page-title">Откат и точки восстановления</div>
-        <div class="page-sub">Два способа вернуть систему как было. Обычно хватает первого — быстрого отката.</div>
-      </div>
-      <div class="page-actions">
-        <button class="btn btn-primary btn-sm" data-act="revert-all" ${(!baks.length || S.running) ? 'disabled' : ''}>${I.undo}Вернуть всё как было${baks.length ? ` (${baks.length})` : ''}</button>
+        <div class="page-title">Бэкапы и точки</div>
+        <div class="page-sub">Бэкап — это снимок настроек TeleOff. Его можно применить в один клик, сохранить в файл и передать другу. Справа — точки восстановления Windows.</div>
       </div>
     </div>
     <div class="rb-grid">
       <section class="panel glass glass--lite rb-card">
         <div class="rb-head">
           <span class="rb-num">1</span>
-          <div class="rb-ttl"><b>Быстрый откат</b><span>${bakNote}</span></div>
+          <div class="rb-ttl"><b>Бэкапы настроек</b><span>«Применить» включит и выключит пункты так, как записано в бэкапе. «В файл» сохранит бэкап для друга, «Из файла» загрузит чужой бэкап.</span></div>
+          <button class="btn btn-ghost btn-sm rb-refresh" data-act="bk-refresh" title="Обновить список бэкапов">${I.restart}Обновить</button>
         </div>
         <div class="rb-list">${bakHtml}</div>
+        <div class="rb-foot">
+          <button class="btn btn-primary btn-sm" data-act="bk-create" ${busy ? 'disabled' : ''}>${I.shield}Создать бэкап</button>
+          <button class="btn btn-ghost btn-sm" data-act="bk-import" ${busy ? 'disabled' : ''}>${I.window}Из файла</button>
+        </div>
       </section>
       <section class="panel glass glass--lite rb-card">
         <div class="rb-head">
           <span class="rb-num alt">2</span>
-          <div class="rb-ttl"><b>Полный откат Windows</b><span>Вернёт всю систему на дату точки — даже то, что менял не только TeleOff. Может понадобиться перезагрузка.</span></div>
+          <div class="rb-ttl"><b>Точки восстановления</b><span>Полный откат Windows на дату точки — даже то, что менял не только TeleOff. Может понадобиться перезагрузка.</span></div>
           <button class="btn btn-ghost btn-sm rb-refresh" data-act="refresh-points" title="Обновить список точек">${I.restart}Обновить</button>
         </div>
         <div class="rb-list">${ptsHtml}</div>
@@ -487,7 +691,7 @@ function renderRollback(anim) {
         </div>
       </section>
     </div>
-    <div class="rb-note">${I.shield}<span>Windows может сама вернуть отключённые настройки после обновлений. Если это случится — откройте TeleOff, просканируйте и выключите нужные пункты снова. А чтобы вернуть всё, что менял TeleOff, нажмите «Вернуть всё как было» выше.</span></div>
+    <div class="rb-note">${I.shield}<span>Windows может сама вернуть отключённые настройки после обновлений. Если это случится — откройте TeleOff, просканируйте и выключите нужные пункты снова или примените подходящий бэкап.</span></div>
   </div>`;
 }
 
@@ -497,7 +701,7 @@ function updateBannerHtml() {
   const u = S.update;
   return `<div class="revert-alert update-alert glass glass--lite">
     <div class="ra-ico">${I.restart}</div>
-    <div class="ra-text"><b>Доступна новая версия TeleOff ${esc(u.latest)}</b><span>Сейчас установлена ${esc(u.current)}. Скачайте обновление — настройки и откаты сохранятся.</span></div>
+    <div class="ra-text"><b>Доступна новая версия TeleOff ${esc(u.latest)}</b><span>Сейчас установлена ${esc(u.current)}. Скачайте обновление — настройки и бэкапы сохранятся.</span></div>
     <button class="btn btn-ghost btn-sm" data-u="later">Позже</button>
     <button class="btn btn-primary btn-sm" data-u="download">${I.restart}Скачать</button>
   </div>`;
@@ -1211,19 +1415,27 @@ function estimate(items, mode) {
 async function runSequence(steps, opts = {}) {
   if (S.running) return;
   const returnView = opts.returnView || S.view;
+  const inline = !!(opts.returnView && opts.returnView.name !== 'home');
+  const t0 = performance.now();
   S.running = true;
+  S.inlineRun = inline;
   S.silent = false;
   S.log = [];
   G.burstAt = 0;
   S.cur = null;
   const beforeSnap = snapCounts();
-  S.startedAt = performance.now();
-  S.endedAt = 0;
-  G.shown = 0; G.target = 0; G.angle = -90; G.running = true; G.activity = 1;
-  S.stateText = 'РАБОТАЮ';
-  S.stage = 'Запускаю проверку…';
-  S.view = { name: 'home' };
-  render();
+  if (inline) {
+    S.stateText = 'РАБОТАЮ';
+    render();
+  } else {
+    S.startedAt = t0;
+    S.endedAt = 0;
+    G.shown = 0; G.target = 0; G.angle = -90; G.running = true; G.activity = 1;
+    S.stateText = 'РАБОТАЮ';
+    S.stage = 'Запускаю проверку…';
+    S.view = { name: 'home' };
+    render();
+  }
 
   let phases = [];
   for (let i = 0; i < steps.length; i++) {
@@ -1260,7 +1472,7 @@ async function runSequence(steps, opts = {}) {
   if (ok && changed.length) {
     const lastP = changed[changed.length - 1];
     const ids = lastP.ids ? lastP.ids.slice() : S.items.map((i) => i.id);
-    S.stage = 'Проверяю результат…';
+    if (!inline) S.stage = 'Проверяю результат…';
     S.phaseBase = 0.96; S.phaseWeight = 0.04; S.phaseDone = 0; S.phaseTotal = 1;
     const verify = await verifyAfter(lastP.action, ids);
     S.compare = { action: lastP.action, before: beforeSnap, after: snapCounts(), verify, opt: lastP.ids ? lastP.ids.every((id) => { const it = S.byId.get(id); return it && isTune(it); }) : false };
@@ -1274,16 +1486,21 @@ async function runSequence(steps, opts = {}) {
     S.cur.finished = true;
     S.cur.curId = null;
   }
-  setProgress(1);
-  G.target = 1;
-  S.stage = ok ? 'Завершаю…' : 'Останавливаюсь…';
-  await settleGauge();
-  const dur = ((performance.now() - S.startedAt) / 1000).toFixed(1);
+  if (!inline) {
+    setProgress(1);
+    G.target = 1;
+    S.stage = ok ? 'Завершаю…' : 'Останавливаюсь…';
+    await settleGauge();
+  }
+  const dur = ((performance.now() - t0) / 1000).toFixed(1);
   S.running = false;
-  G.running = false;
-  S.endedAt = performance.now();
-  S.stateText = ok ? 'ГОТОВО' : 'ОСТАНОВЛЕНО';
-  S.stage = ok ? `Работа завершена за ${dur} с` : 'Есть ошибки — смотрите журнал';
+  S.inlineRun = false;
+  if (!inline) {
+    G.running = false;
+    S.endedAt = performance.now();
+    S.stateText = ok ? 'ГОТОВО' : 'ОСТАНОВЛЕНО';
+    S.stage = ok ? `Работа завершена за ${dur} с` : 'Есть ошибки — смотрите журнал';
+  }
   pushLog(ok ? `Готово за ${dur} с` : `Остановлено с ошибкой за ${dur} с`, ok ? 'ok' : 'err');
 
   if (phases.some((p) => p.action === 'apply' || p.action === 'revert')) {
@@ -1291,11 +1508,11 @@ async function runSequence(steps, opts = {}) {
   }
   refreshReverted();
   S.firstScanDone = true;
-  S.view = returnView && returnView.name !== 'home' ? returnView : { name: 'home' };
+  if (!inline) S.view = returnView && returnView.name !== 'home' ? returnView : { name: 'home' };
   render();
-  if (ok) burstGauge();
+  if (!inline && ok) burstGauge();
   if (opts.toast) toast(opts.toast(ok));
-  if (opts.summary && ok && S.compare) showSummary(S.compare);
+  if (opts.summary && ok && S.compare && !inline) showSummary(S.compare);
 }
 
 function snapCounts() {
@@ -1329,16 +1546,17 @@ async function verifyAfter(action, ids) {
   return m;
 }
 
-async function silentScan() {
+async function silentScan(ids) {
   S.silent = true;
   try {
-    engineHandler = (ev) => {
-      if (ev.t === 'item') {
+    const res = await window.teleoff.run(ids ? { action: 'scan', ids } : { action: 'scan' });
+    const evs = (res && res.events) || [];
+    for (const ev of evs) {
+      if (ev && ev.t === 'item') {
         const prev = S.status[ev.id];
         S.status[ev.id] = { state: ev.state, checks: ev.checks, backedUp: ev.backedUp, verified: prev ? prev.verified : undefined };
       }
-    };
-    await window.teleoff.run({ action: 'scan' });
+    }
   } finally { S.silent = false; engineHandler = () => {}; }
 }
 
@@ -1410,8 +1628,9 @@ function handleEvent(ev, phase) {
         if (phase.action === 'apply') {
           if (ev.changed > 0) {
             const prev = S.status[ev.id] || { checks: [] };
-            S.status[ev.id] = { state: 'off', backedUp: true, checks: (prev.checks || []).map((c) => ({ ...c, state: 'off' })) };
-            pushLog(`${it && isTune(it) ? 'оптимизировано' : 'выключено'}: ${title} (${ev.changed} ${plural(ev.changed, 'значение', 'значения', 'значений')})`, 'ok');
+            const isBuiltin = it && it.section === 'builtin';
+            S.status[ev.id] = { state: 'off', backedUp: !isBuiltin, checks: (prev.checks || []).map((c) => ({ ...c, state: 'off' })) };
+            pushLog(`${it && isTune(it) ? 'оптимизировано' : (isBuiltin ? 'удалено' : 'выключено')}: ${title} (${ev.changed} ${plural(ev.changed, 'значение', 'значения', 'значений')})`, 'ok');
           } else if (ev.failed > 0) {
             pushLog(`не всё получилось: ${title}`, 'err');
           }
@@ -1422,6 +1641,7 @@ function handleEvent(ev, phase) {
             pushLog(`возвращено: ${title} (${ev.changed} ${plural(ev.changed, 'значение', 'значения', 'значений')})`, 'ok');
           }
         }
+        if (S.inlineRun) render();
       }
       break;
     case 'apply-done':
@@ -1784,7 +2004,7 @@ function bindGlobalEvents() {
       else if (v === 'diag') { S.view = { name: 'diag' }; }
       else if (v === 'startup') { S.view = { name: 'startup' }; }
       else if (v === 'hardware') { S.view = { name: 'hardware' }; }
-      else if (v === 'rollback') { S.view = { name: 'rollback' }; loadPoints(); }
+      else if (v === 'rollback') { S.view = { name: 'rollback' }; loadPoints(); if (!BAK.loaded) loadSnapshots(); }
       else if (v.startsWith('sec:')) S.view = { name: 'section', id: v.slice(4) };
       render();
       $('#main').scrollTop = 0;
@@ -1804,6 +2024,12 @@ function bindGlobalEvents() {
     }
     const delApp = e.target.closest('[data-del-app]');
     if (delApp) { deleteBuiltinApp(delApp.dataset.delApp); return; }
+    const bkApply = e.target.closest('[data-bk-apply]');
+    if (bkApply) { applyBackup(bkApply.dataset.bkApply); return; }
+    const bkExport = e.target.closest('[data-bk-export]');
+    if (bkExport) { exportBackup(bkExport.dataset.bkExport); return; }
+    const bkDel = e.target.closest('[data-bk-del]');
+    if (bkDel) { deleteBackup(bkDel.dataset.bkDel); return; }
     const rev = e.target.closest('[data-revert-one]');
     if (rev) { revertOne(rev.dataset.revertOne); return; }
     const delPt = e.target.closest('[data-delete-point]');
@@ -1893,6 +2119,7 @@ async function onAction(act, el) {
       if (!ids.length) { toast('Всё уже оптимизировано'); render(); return; }
       if (!(await confirmDisable(ids))) return;
       if (!(await ensureGate())) return;
+      await autoSnapshot('Перед изменениями · ' + fmtDate(new Date().toISOString()));
       runSequence([{ action: 'apply', ids }], { summary: true, toast: (ok) => ok ? `Оптимизация применена: пунктов — ${ids.length}` : 'Завершено с ошибками' });
       break;
     }
@@ -1905,6 +2132,7 @@ async function onAction(act, el) {
       if (!ids.length) { toast('Включённой телеметрии не осталось — всё уже выключено'); render(); return; }
       if (!(await confirmDisable(ids))) return;
       if (!(await ensureGate())) return;
+      await autoSnapshot('Перед изменениями · ' + fmtDate(new Date().toISOString()));
       runSequence([{ action: 'apply', ids }], { summary: true, toast: (ok) => ok ? `Готово: выключено пунктов — ${ids.length}` : 'Завершено с ошибками' });
       break;
     }
@@ -1915,6 +2143,7 @@ async function onAction(act, el) {
       if (!ids.length) { toast('В этом разделе выключать нечего'); return; }
       if (!(await confirmDisable(ids))) return;
       if (!(await ensureGate())) return;
+      await autoSnapshot('Перед изменениями · ' + fmtDate(new Date().toISOString()));
       runSequence([{ action: 'apply', ids }], { returnView: S.view, summary: true, toast: (ok) => ok ? 'Раздел выключен' : 'Завершено с ошибками' });
       break;
     }
@@ -1924,6 +2153,7 @@ async function onAction(act, el) {
       const ids = backedUpIds(list);
       if (!ids.length) { toast('Возвращать нечего'); return; }
       if (!(await confirmRevert(ids, false))) return;
+      await autoSnapshot('Перед изменениями · ' + fmtDate(new Date().toISOString()));
       runSequence([{ action: 'revert', ids }], { returnView: S.view, summary: true, toast: (ok) => ok ? 'Раздел возвращён как было' : 'Завершено с ошибками' });
       break;
     }
@@ -1946,9 +2176,19 @@ async function onAction(act, el) {
       if (!(await requireAdmin())) return;
       const ids = (S.reverted || []).slice();
       if (!ids.length) return;
+      await autoSnapshot('Перед изменениями · ' + fmtDate(new Date().toISOString()));
       runSequence([{ action: 'apply', ids }], { summary: true, toast: (ok) => ok ? 'Настройки снова выключены' : 'Завершено с ошибками' });
       break;
     }
+    case 'bk-refresh':
+      loadSnapshots();
+      break;
+    case 'bk-create':
+      createBackupManual();
+      break;
+    case 'bk-import':
+      importBackup();
+      break;
     case 'create-point':
       if (!(await requireAdmin())) return;
       openGateModal(() => { loadPoints(true); render(); }, true);
@@ -2010,6 +2250,12 @@ async function onAction(act, el) {
     case 'open-restore':
       window.teleoff.openRestore();
       break;
+    case 'save-pending':
+      savePending();
+      break;
+    case 'save-cancel':
+      cancelPending();
+      break;
   }
 }
 
@@ -2047,6 +2293,13 @@ async function onToggle(id, checked) {
   const it = S.byId.get(id);
   const st = S.status[id];
   if (!it || !st || S.running) { render(); return; }
+  if (S.view.name === 'section') {
+    const curOn = st.state === 'on';
+    if (checked === curOn) S.pending.delete(id);
+    else S.pending.set(id, checked);
+    render();
+    return;
+  }
   if (checked) {
     if (!(await requireAdmin())) { render(); return; }
     runSequence([{ action: 'revert', ids: [id] }], { returnView: S.view, summary: true, toast: (ok) => ok ? 'Пункт снова включён' : 'Завершено с ошибками' });
@@ -2058,6 +2311,33 @@ async function onToggle(id, checked) {
   }
 }
 
+async function savePending() {
+  if (S.running || !S.pending.size) return;
+  if (!(await requireAdmin())) return;
+  const applyIds = [], revertIds = [];
+  for (const [id, want] of Array.from(S.pending.entries())) {
+    const st = S.status[id];
+    if (!st) continue;
+    const curOn = st.state === 'on';
+    if (want === curOn) continue;
+    if (want) revertIds.push(id); else applyIds.push(id);
+  }
+  S.pending.clear();
+  if (!applyIds.length && !revertIds.length) { render(); return; }
+  await autoSnapshot('Перед изменениями · ' + fmtDate(new Date().toISOString()));
+  const steps = [];
+  if (applyIds.length) steps.push({ action: 'apply', ids: applyIds });
+  if (revertIds.length) steps.push({ action: 'revert', ids: revertIds });
+  runSequence(steps, { returnView: S.view, toast: (ok) => ok ? 'Изменения сохранены' : 'Завершено с ошибками' });
+}
+
+function cancelPending() {
+  if (S.running || !S.pending.size) return;
+  S.pending.clear();
+  render();
+  toast('Изменения отменены');
+}
+
 async function deleteBuiltinApp(id) {
   if (S.running) return;
   if (!(await requireAdmin())) return;
@@ -2067,12 +2347,15 @@ async function deleteBuiltinApp(id) {
 }
 
 async function loadPoints(force) {
+  if (S.pointsLoading) return;
   if (S.pointsLoaded && !force) return;
+  S.pointsLoading = true;
   if (force) S.pointsLoaded = false;
   if (S.view.name === 'rollback') renderRollback();
   const res = await window.teleoff.run({ action: 'points' });
   const r = res.events.find((e) => e.t === 'result');
   S.points = (r && r.points) || [];
+  S.pointsLoading = false;
   S.pointsLoaded = true;
   if (S.view.name === 'rollback') renderRollback();
 }

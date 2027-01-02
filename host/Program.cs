@@ -18,8 +18,8 @@ namespace TeleOff
 {
     static class Program
     {
-        public const string AppVersion = "1.0.6";
-        public static string BaseDir, DataDir, AppDir, UiDir, EngineDir, VendorDir, BackupDir, IconPath, ExePath;
+        public const string AppVersion = "1.0.7";
+        public static string BaseDir, DataDir, AppDir, UiDir, EngineDir, VendorDir, BackupDir, SnapDir, IconPath, ExePath;
 
         [STAThread]
         static void Main()
@@ -32,6 +32,7 @@ namespace TeleOff
             EngineDir = Path.Combine(AppDir, "engine");
             VendorDir = Path.Combine(AppDir, "vendor");
             BackupDir = Path.Combine(DataDir, "backups");
+            SnapDir = Path.Combine(DataDir, "snapshots");
             IconPath = Path.Combine(AppDir, "icon.ico");
 
             AppDomain.CurrentDomain.AssemblyResolve += ResolveAssembly;
@@ -315,6 +316,28 @@ namespace TeleOff
             {
                 case "init": Reply(rid, MakeInit()); break;
                 case "listBackups": Reply(rid, ReadBackups()); break;
+                case "listSnapshots": Task.Run(delegate { Reply(rid, ListSnapshots()); }); break;
+                case "createSnapshot":
+                    {
+                        string nm = args.ContainsKey("name") ? Convert.ToString(args["name"]) : "";
+                        var stt = args.ContainsKey("states") ? args["states"] as Dictionary<string, object> : null;
+                        bool auto = args.ContainsKey("auto") && args["auto"] is bool && (bool)args["auto"];
+                        Task.Run(delegate { Reply(rid, CreateSnapshot(nm, stt, auto)); });
+                        break;
+                    }
+                case "deleteSnapshot":
+                    {
+                        string id = args.ContainsKey("id") ? Convert.ToString(args["id"]) : "";
+                        Task.Run(delegate { Reply(rid, DeleteSnapshot(id)); });
+                        break;
+                    }
+                case "exportSnapshot":
+                    {
+                        string id = args.ContainsKey("id") ? Convert.ToString(args["id"]) : "";
+                        Reply(rid, ExportSnapshot(id));
+                        break;
+                    }
+                case "importSnapshot": Reply(rid, ImportSnapshot()); break;
                 case "ping": Task.Run(delegate { Reply(rid, RunPing()); }); break;
                 case "run": { object req = args.ContainsKey("req") ? args["req"] : null; Task.Run(delegate { RunJob(req, rid); }); break; }
                 case "relaunchAdmin": Reply(rid, RelaunchAdmin()); break;
@@ -980,6 +1003,160 @@ namespace TeleOff
             rd["error"] = error;
             rd["events"] = evList;
             Reply(rid, rd);
+        }
+
+        static string SnapId() { return "bk-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 4); }
+
+        static string SafeSnapId(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return "";
+            foreach (char ch in id) if (!(char.IsLetterOrDigit(ch) || ch == '-' || ch == '_')) return "";
+            return id;
+        }
+
+        List<Dictionary<string, object>> ListSnapshots()
+        {
+            var list = new List<Dictionary<string, object>>();
+            try
+            {
+                Directory.CreateDirectory(Program.SnapDir);
+                foreach (string f in Directory.GetFiles(Program.SnapDir, "*.json"))
+                {
+                    try
+                    {
+                        string txt = File.ReadAllText(f, Encoding.UTF8).TrimStart('\uFEFF');
+                        var s = ser.Deserialize<Dictionary<string, object>>(txt);
+                        if (s == null) continue;
+                        if (!s.ContainsKey("id") || s["id"] == null) s["id"] = Path.GetFileNameWithoutExtension(f);
+                        if (!s.ContainsKey("states") || !(s["states"] is Dictionary<string, object>)) s["states"] = new Dictionary<string, object>();
+                        if (!s.ContainsKey("name") || s["name"] == null) s["name"] = "Бэкап";
+                        if (!s.ContainsKey("createdAt") || s["createdAt"] == null) s["createdAt"] = "";
+                        list.Add(s);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            list.Sort(delegate(Dictionary<string, object> da, Dictionary<string, object> db)
+            {
+                string ca = da != null ? Convert.ToString(da["createdAt"]) : "";
+                string cb = db != null ? Convert.ToString(db["createdAt"]) : "";
+                return string.CompareOrdinal(cb, ca);
+            });
+            return list;
+        }
+
+        Dictionary<string, object> CreateSnapshot(string name, Dictionary<string, object> states, bool auto)
+        {
+            var d = new Dictionary<string, object>();
+            d["ok"] = false;
+            try
+            {
+                Directory.CreateDirectory(Program.SnapDir);
+                var snap = new Dictionary<string, object>();
+                string id = SnapId();
+                snap["id"] = id;
+                snap["name"] = string.IsNullOrWhiteSpace(name) ? "Бэкап" : name.Trim();
+                snap["createdAt"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss");
+                snap["app"] = Program.AppVersion;
+                snap["auto"] = auto;
+                snap["states"] = states ?? new Dictionary<string, object>();
+                File.WriteAllText(Path.Combine(Program.SnapDir, id + ".json"), ser.Serialize(snap), new UTF8Encoding(false));
+                try
+                {
+                    var all = Directory.GetFiles(Program.SnapDir, "*.json");
+                    if (all.Length > 60)
+                    {
+                        Array.Sort(all, delegate(string x, string y) { return File.GetLastWriteTimeUtc(x).CompareTo(File.GetLastWriteTimeUtc(y)); });
+                        for (int i = 0; i < all.Length - 60; i++) { try { File.Delete(all[i]); } catch { } }
+                    }
+                }
+                catch { }
+                d["ok"] = true;
+                d["snapshot"] = snap;
+            }
+            catch (Exception ex) { d["error"] = ex.Message; }
+            return d;
+        }
+
+        Dictionary<string, object> DeleteSnapshot(string id)
+        {
+            var d = new Dictionary<string, object>();
+            d["ok"] = false;
+            try
+            {
+                string sid = SafeSnapId(id);
+                if (sid.Length == 0) { d["error"] = "Неверный бэкап"; return d; }
+                string f = Path.Combine(Program.SnapDir, sid + ".json");
+                if (!File.Exists(f)) { d["error"] = "Бэкап не найден"; return d; }
+                File.Delete(f);
+                d["ok"] = true;
+            }
+            catch (Exception ex) { d["error"] = ex.Message; }
+            return d;
+        }
+
+        Dictionary<string, object> ExportSnapshot(string id)
+        {
+            var d = new Dictionary<string, object>();
+            d["ok"] = false;
+            try
+            {
+                string sid = SafeSnapId(id);
+                if (sid.Length == 0) { d["error"] = "Неверный бэкап"; return d; }
+                string f = Path.Combine(Program.SnapDir, sid + ".json");
+                if (!File.Exists(f)) { d["error"] = "Бэкап не найден"; return d; }
+                var snap = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(f, Encoding.UTF8).TrimStart('\uFEFF'));
+                if (snap == null) { d["error"] = "Не удалось прочитать бэкап"; return d; }
+                using (var dlg = new SaveFileDialog())
+                {
+                    dlg.Title = "Сохранить бэкап TeleOff";
+                    dlg.Filter = "Бэкап TeleOff (*.json)|*.json";
+                    dlg.FileName = "TeleOff-backup-" + sid + ".json";
+                    if (dlg.ShowDialog() != DialogResult.OK) { d["canceled"] = true; return d; }
+                    File.WriteAllText(dlg.FileName, ser.Serialize(snap), new UTF8Encoding(false));
+                    d["ok"] = true;
+                    d["path"] = dlg.FileName;
+                }
+            }
+            catch (Exception ex) { d["error"] = ex.Message; }
+            return d;
+        }
+
+        Dictionary<string, object> ImportSnapshot()
+        {
+            var d = new Dictionary<string, object>();
+            d["ok"] = false;
+            try
+            {
+                using (var dlg = new OpenFileDialog())
+                {
+                    dlg.Title = "Загрузить бэкап TeleOff";
+                    dlg.Filter = "Бэкап TeleOff (*.json)|*.json|Все файлы (*.*)|*.*";
+                    if (dlg.ShowDialog() != DialogResult.OK) { d["canceled"] = true; return d; }
+                    string txt = File.ReadAllText(dlg.FileName, Encoding.UTF8).TrimStart('\uFEFF');
+                    var snap = ser.Deserialize<Dictionary<string, object>>(txt);
+                    if (snap == null || !snap.ContainsKey("states") || !(snap["states"] is Dictionary<string, object>))
+                    {
+                        d["error"] = "Это не файл бэкапа TeleOff";
+                        return d;
+                    }
+                    Directory.CreateDirectory(Program.SnapDir);
+                    string id = SnapId();
+                    snap["id"] = id;
+                    string nm = snap.ContainsKey("name") && snap["name"] != null ? Convert.ToString(snap["name"]) : "";
+                    if (string.IsNullOrWhiteSpace(nm)) nm = Path.GetFileNameWithoutExtension(dlg.FileName);
+                    snap["name"] = nm;
+                    snap["createdAt"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss");
+                    snap["app"] = Program.AppVersion;
+                    snap["auto"] = false;
+                    File.WriteAllText(Path.Combine(Program.SnapDir, id + ".json"), ser.Serialize(snap), new UTF8Encoding(false));
+                    d["ok"] = true;
+                    d["snapshot"] = snap;
+                }
+            }
+            catch (Exception ex) { d["error"] = ex.Message; }
+            return d;
         }
 
         Dictionary<string, object> CheckUpdate()

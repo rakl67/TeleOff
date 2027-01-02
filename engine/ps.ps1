@@ -111,7 +111,7 @@ function Get-FeatureState([string]$name) {
 function Set-FeatureState([string]$name, [string]$state) {
     $arg = '/Disable-Feature'
     if ($state -ne 'disabled') { $arg = '/Enable-Feature' }
-    $txt = (@(& dism.exe /English /Online $arg "/FeatureName:$name" /NoRestart 2>&1 | ForEach-Object { [string]$_ }) -join "`n")
+    $txt = (@(& dism.exe /English /Online $arg "/FeatureName:$name" /NoRestart /Quiet 2>&1 | ForEach-Object { [string]$_ }) -join "`n")
     if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010) { throw "DISM не смог изменить компонент $name (код $LASTEXITCODE)" }
     return $txt
 }
@@ -1386,6 +1386,7 @@ function Do-Apply {
                         $skipped++; continue
                     }
                     if (-not (Has-Entry $bak $key)) { Add-Entry $bak @{ key = $key; type = 'feature'; name = $c.name; state = $st } }
+                    Emit @{ t = 'step'; id = $item.id; ok = $true; text = "запускаю DISM для $($c.name) — может занять 1–3 минуты" }
                     Set-FeatureState $c.name 'disabled' | Out-Null
                     Emit @{ t = 'step'; id = $item.id; ok = $true; text = "отключаю компонент Windows: $($c.name)" }
                     $changed++
@@ -2229,6 +2230,15 @@ function Format-Point($p) {
 
 function Do-Checkpoint {
     if (-not (Test-Admin)) { Emit @{ t = 'result'; ok = $false; code = 'noadmin'; message = 'Нужны права администратора' }; return }
+    try {
+        foreach ($sn in @('VSS', 'swprv')) {
+            $svc = Get-Service -Name $sn -ErrorAction SilentlyContinue
+            if ($svc) {
+                if ($svc.StartType -eq 'Disabled') { Set-Service -Name $sn -StartupType Manual -ErrorAction SilentlyContinue }
+                if ($svc.Status -ne 'Running') { Start-Service -Name $sn -ErrorAction SilentlyContinue }
+            }
+        }
+    } catch { }
     if ($job.enableProtection) {
         Emit @{ t = 'step'; text = 'включаю защиту системы на диске C:' }
         try { Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop } catch { Emit @{ t = 'note'; text = $_.Exception.Message } }

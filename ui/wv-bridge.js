@@ -35,6 +35,11 @@
     init: function () { return call('init'); },
     run: function (req) { return call('run', { req: req }); },
     listBackups: function () { return call('listBackups'); },
+    listSnapshots: function () { return call('listSnapshots'); },
+    createSnapshot: function (name, states, auto) { return call('createSnapshot', { name: name, states: states, auto: !!auto }); },
+    deleteSnapshot: function (id) { return call('deleteSnapshot', { id: id }); },
+    exportSnapshot: function (id) { return call('exportSnapshot', { id: id }); },
+    importSnapshot: function () { return call('importSnapshot'); },
     ping: function () { return call('ping'); },
     onEvent: function (cb) {
       listeners.push(cb);
